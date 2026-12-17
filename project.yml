@@ -1,0 +1,26 @@
+name: Hmap
+options:
+  bundleIdPrefix: com.trihieuvo
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Hmap:
+    type: application
+    platform: iOS
+    sources: [Hmap]
+    info:
+      path: Hmap/Info.plist
+      properties:
+        CFBundleDisplayName: Hmap
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [location]
+        NSLocationWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trihieuvo.hmap
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        CODE_SIGNING_ALLOWED: NO
