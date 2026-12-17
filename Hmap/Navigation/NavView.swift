@@ -11,7 +11,15 @@ struct NavView: View {
         ZStack(alignment: .bottom) {
             MapReader { proxy in
                 Map(position: $camera) {
-                    UserAnnotation()
+                    if nav.simulating, let c = nav.userCoord {
+                        Annotation("", coordinate: c) {
+                            Circle().fill(.blue).frame(width: 18, height: 18)
+                                .overlay(Circle().stroke(.white, lineWidth: 3))
+                                .shadow(radius: 2)
+                        }
+                    } else {
+                        UserAnnotation()
+                    }
                     if nav.routeCoords.count > 1 {
                         MapPolyline(coordinates: nav.routeCoords)
                             .stroke(.blue, lineWidth: 6)
@@ -47,6 +55,18 @@ struct NavView: View {
         .onAppear {
             nav.tester = tester
             nav.prepare()
+        }
+        .onChange(of: nav.state) { _, state in
+            if state == .navigating, !nav.simulating {
+                camera = .userLocation(followsHeading: true, fallback: .automatic)
+            } else if state == .idle {
+                camera = .userLocation(fallback: .automatic)
+            }
+        }
+        .onChange(of: nav.userCoord?.latitude) { _, _ in
+            if nav.simulating, nav.state == .navigating, let c = nav.userCoord {
+                camera = .camera(MapCamera(centerCoordinate: c, distance: 800))
+            }
         }
         .onChange(of: nav.destination?.placemark.coordinate.latitude) { _, _ in
             if nav.state == .idle, let c = nav.destination?.placemark.coordinate {
@@ -108,6 +128,12 @@ struct NavView: View {
             } else {
                 Text("Tìm địa điểm hoặc chạm vào bản đồ để chọn đích")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            if let a = nav.accuracy {
+                Text("Vị trí ±\(Int(a)) m" + (nav.preciseLocation ? "" : " · đang ở chế độ gần đúng"))
+                    .font(.caption2).foregroundStyle(nav.preciseLocation ? Color.secondary : Color.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Picker("Phương tiện", selection: $nav.transport) {

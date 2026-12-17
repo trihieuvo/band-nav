@@ -67,7 +67,7 @@ struct MapKitRouter {
                 break
             }
             let m = Geo.maneuver(incoming: coords, outgoing: next.polyline.coordinates, text: next.instructions)
-            let text = next.instructions.isEmpty ? m.fallbackText : next.instructions
+            let text = (next.instructions.isEmpty || m == .uTurn) ? m.fallbackText : next.instructions
             legs.append(NavLeg(instruction: step.instructions, distance: dist, coords: coords,
                                endManeuver: m, endText: text))
         }

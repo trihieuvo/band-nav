@@ -10,7 +10,7 @@ extension MKPolyline {
     }
 }
 
-enum Maneuver {
+enum Maneuver: Equatable {
     case straight, slightLeft, slightRight, left, right, sharpLeft, sharpRight, uTurn, roundabout, arrive
 
     /// Chỉ dùng ký tự đã xác nhận band hiển thị được (docs/KY_TU_BAND9.md).

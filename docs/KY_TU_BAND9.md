@@ -41,7 +41,7 @@ Quy luật suy ra (chưa kiểm chứng với font thật): band có khối mũi
 | Rẽ gắt phải | ↘ |
 | Vòng xuyến | ◎ |
 | Đến nơi | ★ |
-| Quay đầu | ↓ hoặc chữ "Quay đầu" |
+| Quay đầu | ↓ kèm chữ "Quay đầu" (tiêu đề dạng "↓ Quay đầu 80 m", vì ↓ một mình dễ nhầm với xuống/lùi) |
 
 ## Kết quả các phép thử khác
 

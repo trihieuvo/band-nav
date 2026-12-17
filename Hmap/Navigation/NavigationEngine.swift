@@ -22,6 +22,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     @Published var log: [String] = []
     @Published var routeCoords: [CLLocationCoordinate2D] = []
     @Published var userCoord: CLLocationCoordinate2D?
+    @Published var accuracy: Double?
+    @Published var preciseLocation = true
+    @Published var simulating = false
     private let keeper = BackgroundKeeper()
 
     weak var tester: NotificationTester?
@@ -107,6 +110,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         guard state != .routing else { return }
         stop(silent: true)
         self.simulate = simulate
+        simulating = simulate
         state = .routing
         summary = "Đang tính tuyến…"
         pendingStart = true
@@ -126,6 +130,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         route = nil
         routeCoords = []
         keeper.stop()
+        simulating = false
         if state != .idle, !silent { add("Đã dừng dẫn đường") }
         state = .idle
         glyph = "–"
@@ -169,7 +174,10 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     private func handle(_ location: CLLocation) {
         lastLocation = location
-        userCoord = location.coordinate
+        if !(simulate && state == .navigating) {
+            userCoord = location.coordinate
+            accuracy = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil
+        }
         if pendingStart {
             pendingStart = false
             Task { await beginRouting(from: location.coordinate) }
@@ -232,7 +240,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         // Mốc khoảng cách: chọn mốc gần nhất đã tới, đánh dấu mọi mốc xa hơn là đã gửi.
         let due = transport.milestones.filter { bestRemaining <= $0 && !sent.contains($0) }
         if let nearest = due.min() {
-            let title = "\(leg.endManeuver.glyph) \(Geo.format(bestRemaining))"
+            let label = leg.endManeuver == .uTurn ? "Quay đầu " : ""
+            let title = "\(leg.endManeuver.glyph) \(label)\(Geo.format(bestRemaining))"
             if notify(glyph: nil, title: title, body: leg.endText) {
                 due.forEach { sent.insert($0) }
             }
@@ -286,6 +295,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
                         move = 0
                     }
                 }
+                self.userCoord = position
+                self.accuracy = nil
                 self.process(position)
                 if self.state != .navigating { return }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -306,6 +317,14 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let last = locations.last else { return }
         Task { @MainActor in self.handle(last) }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let precise = manager.accuracyAuthorization == .fullAccuracy
+        Task { @MainActor in
+            self.preciseLocation = precise
+            if !precise { self.add("Vị trí đang ở chế độ gần đúng: bật \"Vị trí chính xác\" trong Cài đặt") }
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
