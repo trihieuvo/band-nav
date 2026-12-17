@@ -34,11 +34,19 @@ final class NotificationTester: ObservableObject {
     // MARK: - Gửi cơ bản
 
     /// Gửi một thông báo. `delay` > 0 để thử khi bạn khoá máy.
-    func send(title: String, body: String, identifier: String = UUID().uuidString, delay: TimeInterval = 0) {
+    func send(
+        title: String,
+        body: String,
+        identifier: String = UUID().uuidString,
+        delay: TimeInterval = 0,
+        sound: Bool = true,
+        level: UNNotificationInterruptionLevel = .active
+    ) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = .default
+        content.sound = sound ? .default : nil
+        content.interruptionLevel = level
         let trigger = delay > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false) : nil
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         center.add(request) { [weak self] error in
@@ -57,6 +65,25 @@ final class NotificationTester: ObservableObject {
     func sendAllGlyphs(delay: TimeInterval = 0) {
         let line = Glyphs.all.map(\.symbol).joined(separator: " ")
         send(title: "Thử ký tự", body: line, delay: delay)
+    }
+
+    // MARK: - Phép thử 5: không rung / im lặng
+
+    enum QuietMode: String {
+        case normal = "A. Bình thường (có âm, active)"
+        case noSound = "B. Không âm (active)"
+        case passive = "C. Passive (không âm)"
+    }
+
+    func sendQuiet(_ mode: QuietMode, delay: TimeInterval) {
+        switch mode {
+        case .normal:
+            send(title: "A ↑ Bình thường", body: "Có âm, mức active", delay: delay)
+        case .noSound:
+            send(title: "B ↑ Không âm", body: "Không âm, mức active", delay: delay, sound: false)
+        case .passive:
+            send(title: "C ↑ Passive", body: "Không âm, mức passive", delay: delay, sound: false, level: .passive)
+        }
     }
 
     // MARK: - Phép thử 2: cùng identifier có thay chữ cũ không

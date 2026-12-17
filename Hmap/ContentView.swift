@@ -55,6 +55,14 @@ struct ContentView: View {
                     }
                 }
 
+                Section("5. Không rung / im lặng") {
+                    Button("A. Bình thường (có âm)") { tester.sendQuiet(.normal, delay: delay) }
+                    Button("B. Không âm (active)") { tester.sendQuiet(.noSound, delay: delay) }
+                    Button("C. Passive (không âm)") { tester.sendQuiet(.passive, delay: delay) }
+                    Text("Chọn \"Gửi sau\" 10 giây, bấm một nút, rồi khoá máy. Xem band có rung, sáng màn hình hay chỉ hiện lặng lẽ. Bấm lần lượt A, B, C cách nhau vài giây.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section("4. Chạy nền khi di chuyển") {
                     Stepper("Thời lượng \(bgMinutes) phút", value: $bgMinutes, in: 1...30)
                     Stepper("Gửi mỗi \(Int(bgInterval)) giây", value: $bgInterval, in: 10...60, step: 5)
