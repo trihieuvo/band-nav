@@ -20,6 +20,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     @Published var instruction = ""
     @Published var summary = ""
     @Published var log: [String] = []
+    @Published var routeCoords: [CLLocationCoordinate2D] = []
+    @Published var userCoord: CLLocationCoordinate2D?
+    private let keeper = BackgroundKeeper()
 
     weak var tester: NotificationTester?
 
@@ -73,6 +76,24 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         }
     }
 
+    func selectCoordinate(_ c: CLLocationCoordinate2D) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: c))
+        item.name = "Điểm đã chọn"
+        destination = item
+        results = []
+        add("Chọn đích trên bản đồ")
+        let loc = CLLocation(latitude: c.latitude, longitude: c.longitude)
+        CLGeocoder().reverseGeocodeLocation(loc) { [weak self] marks, _ in
+            guard let m = marks?.first else { return }
+            let name = [m.name, m.thoroughfare, m.subLocality].compactMap { $0 }.first ?? "Điểm đã chọn"
+            Task { @MainActor in
+                guard let self, self.destination?.placemark.coordinate.latitude == c.latitude else { return }
+                self.destination?.name = name
+                self.objectWillChange.send()
+            }
+        }
+    }
+
     func select(_ item: MKMapItem) {
         destination = item
         results = []
@@ -83,6 +104,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     func start(simulate: Bool) {
         guard destination != nil else { add("Chưa chọn đích"); return }
+        guard state != .routing else { return }
         stop(silent: true)
         self.simulate = simulate
         state = .routing
@@ -102,6 +124,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
         route = nil
+        routeCoords = []
+        keeper.stop()
         if state != .idle, !silent { add("Đã dừng dẫn đường") }
         state = .idle
         glyph = "–"
@@ -115,6 +139,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
             let r = try await router.route(from: coordinate, to: destination, transport: transport)
             guard !r.legs.isEmpty else { throw RouterError.noRoute }
             route = r
+            routeCoords = r.coords
+            keeper.start()
             legIndex = 0
             sent = []
             offRouteCount = 0
@@ -143,6 +169,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     private func handle(_ location: CLLocation) {
         lastLocation = location
+        userCoord = location.coordinate
         if pendingStart {
             pendingStart = false
             Task { await beginRouting(from: location.coordinate) }

@@ -4,73 +4,135 @@ import MapKit
 struct NavView: View {
     @EnvironmentObject private var nav: NavigationEngine
     @EnvironmentObject private var tester: NotificationTester
+    @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var showLog = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Điểm đến") {
-                    TextField("Tìm địa điểm hoặc địa chỉ", text: $nav.query)
-                        .submitLabel(.search)
-                        .onSubmit { nav.search() }
-                    Button("Tìm") { nav.search() }
-                    ForEach(nav.results, id: \.self) { item in
-                        Button {
-                            nav.select(item)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name ?? "Không tên")
-                                Text(item.placemark.title ?? "")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+        ZStack(alignment: .bottom) {
+            MapReader { proxy in
+                Map(position: $camera) {
+                    UserAnnotation()
+                    if nav.routeCoords.count > 1 {
+                        MapPolyline(coordinates: nav.routeCoords)
+                            .stroke(.blue, lineWidth: 6)
                     }
                     if let d = nav.destination {
-                        Label(d.name ?? "Đã chọn", systemImage: "mappin.circle.fill")
+                        Marker(d.name ?? "Đích", systemImage: "flag.fill", coordinate: d.placemark.coordinate)
+                            .tint(.red)
                     }
                 }
-
-                Section("Phương tiện") {
-                    Picker("Phương tiện", selection: $nav.transport) {
-                        ForEach(Transport.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text("Mốc báo: \(nav.transport.milestones.map { "\(Int($0)) m" }.joined(separator: ", "))")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("Chạy") {
-                    Button("Bắt đầu dẫn đường") { begin(simulate: false) }
-                        .disabled(nav.destination == nil || nav.state == .routing)
-                    Button("Mô phỏng chạy dọc tuyến") { begin(simulate: true) }
-                        .disabled(nav.destination == nil || nav.state == .routing)
-                    Stepper("Tốc độ mô phỏng \(Int(nav.simSpeed)) m/s", value: $nav.simSpeed, in: 5...60, step: 5)
-                    Button("Dừng", role: .destructive) { nav.stop() }
-                        .disabled(nav.state == .idle)
-                }
-
-                Section("Trạng thái") {
-                    HStack(spacing: 16) {
-                        Text(nav.glyph).font(.system(size: 56))
-                        VStack(alignment: .leading) {
-                            Text(nav.distanceText).font(.title2)
-                            Text(nav.instruction).font(.footnote).foregroundStyle(.secondary)
+                .mapControls { MapUserLocationButton(); MapCompass() }
+                .gesture(
+                    SpatialTapGesture().onEnded { value in
+                        if let c = proxy.convert(value.location, from: .local) {
+                            nav.selectCoordinate(c)
                         }
                     }
-                    Text(nav.summary).font(.footnote)
-                }
-
-                Section("Nhật ký") {
-                    ForEach(Array(nav.log.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.system(.caption, design: .monospaced))
-                    }
-                }
+                )
             }
-            .navigationTitle("Dẫn đường")
-            .onAppear {
-                nav.tester = tester
-                nav.prepare()
+            .ignoresSafeArea(edges: .top)
+
+            VStack(spacing: 8) {
+                searchBar
+                Spacer()
+                panel
+            }
+            .padding(8)
+        }
+        .sheet(isPresented: $showLog) {
+            List(Array(nav.log.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.system(.caption, design: .monospaced))
             }
         }
+        .onAppear {
+            nav.tester = tester
+            nav.prepare()
+        }
+        .onChange(of: nav.destination?.placemark.coordinate.latitude) { _, _ in
+            if nav.state == .idle, let c = nav.destination?.placemark.coordinate {
+                camera = .region(MKCoordinateRegion(center: c, latitudinalMeters: 2000, longitudinalMeters: 2000))
+            }
+        }
+    }
+
+    private var searchBar: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField("Tìm địa điểm, hoặc chạm vào bản đồ", text: $nav.query)
+                    .submitLabel(.search)
+                    .onSubmit { nav.search() }
+                if !nav.query.isEmpty {
+                    Button { nav.query = ""; nav.results = [] } label: { Image(systemName: "xmark.circle.fill") }
+                }
+            }
+            .padding(10)
+            if !nav.results.isEmpty {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(nav.results, id: \.self) { item in
+                            Button { nav.select(item) } label: {
+                                VStack(alignment: .leading) {
+                                    Text(item.name ?? "Không tên").foregroundStyle(.primary)
+                                    Text(item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                            }
+                            Divider()
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var panel: some View {
+        VStack(spacing: 10) {
+            if nav.state == .navigating || nav.state == .arrived {
+                HStack(spacing: 16) {
+                    Text(nav.glyph).font(.system(size: 48))
+                    VStack(alignment: .leading) {
+                        Text(nav.distanceText).font(.title2.bold())
+                        Text(nav.instruction).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                Text(nav.summary).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+            } else if let d = nav.destination {
+                Label(d.name ?? "Đã chọn", systemImage: "mappin.circle.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("Tìm địa điểm hoặc chạm vào bản đồ để chọn đích")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Picker("Phương tiện", selection: $nav.transport) {
+                ForEach(Transport.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                if nav.state == .idle {
+                    Button("Bắt đầu") { begin(simulate: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(nav.destination == nil)
+                    Button("Mô phỏng") { begin(simulate: true) }
+                        .buttonStyle(.bordered)
+                        .disabled(nav.destination == nil)
+                } else {
+                    Button("Dừng", role: .destructive) { nav.stop() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Spacer()
+                Button { showLog = true } label: { Image(systemName: "list.bullet") }
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func begin(simulate: Bool) {

@@ -14,7 +14,7 @@ targets:
         CFBundleDisplayName: Hmap
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        UIBackgroundModes: [location]
+        UIBackgroundModes: [location, audio]
         NSLocationWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
         NSLocationAlwaysAndWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
     settings:
