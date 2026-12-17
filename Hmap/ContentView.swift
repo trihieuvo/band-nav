@@ -2,14 +2,11 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var tester: NotificationTester
-    @EnvironmentObject private var keeper: BackgroundKeeper
 
     @State private var delay: Double = 0
     @State private var sameID = true
     @State private var removeFirst = false
     @State private var interval: Double = 8
-    @State private var bgMinutes = 15
-    @State private var bgInterval: Double = 20
 
     private let columns = [GridItem(.adaptive(minimum: 56))]
 
@@ -60,28 +57,6 @@ struct ContentView: View {
                     Button("B. Không âm (active)") { tester.sendQuiet(.noSound, delay: delay) }
                     Button("C. Passive (không âm)") { tester.sendQuiet(.passive, delay: delay) }
                     Text("Chọn \"Gửi sau\" 10 giây, bấm một nút, rồi khoá máy. Xem band có rung, sáng màn hình hay chỉ hiện lặng lẽ. Bấm lần lượt A, B, C cách nhau vài giây.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("4. Chạy nền khi di chuyển") {
-                    Stepper("Thời lượng \(bgMinutes) phút", value: $bgMinutes, in: 1...30)
-                    Stepper("Gửi mỗi \(Int(bgInterval)) giây", value: $bgInterval, in: 10...60, step: 5)
-                    HStack {
-                        Button(keeper.running ? "Đang chạy…" : "Bắt đầu") {
-                            keeper.start(minutes: bgMinutes, interval: bgInterval) { n in
-                                tester.send(
-                                    title: "↱ Thử nền #\(n)",
-                                    body: "Rẽ phải sau \(max(30, 500 - n * 30)) m",
-                                    identifier: "hmap-bg"
-                                )
-                            }
-                        }
-                        .disabled(keeper.running)
-                        Spacer()
-                        Button("Dừng", role: .destructive) { keeper.stop() }
-                    }
-                    Text("\(keeper.status) · đã gửi \(keeper.sent)").font(.footnote)
-                    Text("Bấm Bắt đầu, khoá máy, đi bộ hoặc đi xe. Cấp quyền vị trí khi được hỏi.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
