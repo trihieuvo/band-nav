@@ -11,6 +11,10 @@ App gửi thông báo cục bộ, iOS chuyển sang band qua ANCS và Huawei Hea
 
 Cần bật thông báo của Hmap trong Huawei Health (Thông báo › cho phép Hmap), và Background App Refresh cho Huawei Health.
 
+## Kết quả thử
+
+Xem [docs/KY_TU_BAND9.md](docs/KY_TU_BAND9.md): danh sách ký tự band hiển thị được, ánh xạ hướng rẽ, và kết quả các phép thử.
+
 ## Build
 
 GitHub Actions (`.github/workflows/build-ios.yml`) dựng `Hmap.ipa` không ký trên macOS. Tải artifact **Hmap-ipa**, rồi cài bằng SideStore (nó ký bằng Apple ID của bạn).
