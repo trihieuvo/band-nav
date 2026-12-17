@@ -11,16 +11,23 @@ final class NotificationTester: ObservableObject {
 
     func requestAuthorization() {
         Task {
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-            authorized = granted
-            add("Quyền thông báo: \(granted ? "đã cấp" : "bị từ chối")")
+            do {
+                let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+                authorized = granted
+                add("Quyền thông báo: \(granted ? "đã cấp" : "người dùng từ chối")")
+            } catch {
+                let e = error as NSError
+                add("Xin quyền LỖI: \(e.domain) code=\(e.code) \(e.localizedDescription)")
+            }
         }
     }
 
     func refreshAuthorization() {
         Task {
             let settings = await center.notificationSettings()
-            authorized = settings.authorizationStatus == .authorized
+            let status = settings.authorizationStatus
+            authorized = status == .authorized || status == .provisional || status == .ephemeral
+            add("Trạng thái quyền hiện tại: \(status.rawValue) (0=chưa hỏi,1=từ chối,2=đã cấp)")
         }
     }
 
@@ -43,7 +50,7 @@ final class NotificationTester: ObservableObject {
     }
 
     func sendGlyph(_ glyph: Glyph, delay: TimeInterval = 0) {
-        send(title: "\(glyph.symbol)  Rẽ", body: "\(glyph.name) — 200 m", delay: delay)
+        send(title: "\(glyph.symbol)  200 m", body: "\(glyph.name)", delay: delay)
     }
 
     /// Phép thử 1: gom mọi ký tự vào một thông báo để xem band vẽ được ký tự nào.

@@ -1,47 +1,59 @@
 import Foundation
 
 struct Glyph: Identifiable {
-    let id = UUID()
     let symbol: String
     let name: String
+    var id: String { symbol }
 }
 
 enum Glyphs {
-    /// Ký tự Unicode đơn giản (chữ), dễ được font của band hỗ trợ.
-    static let plain: [Glyph] = [
-        Glyph(symbol: "←", name: "Mũi tên trái"),
-        Glyph(symbol: "→", name: "Mũi tên phải"),
-        Glyph(symbol: "↑", name: "Mũi tên lên"),
-        Glyph(symbol: "↓", name: "Mũi tên xuống"),
-        Glyph(symbol: "↖", name: "Chéo trái trên"),
-        Glyph(symbol: "↗", name: "Chéo phải trên"),
-        Glyph(symbol: "↰", name: "Rẽ trái (lên rồi trái)"),
-        Glyph(symbol: "↱", name: "Rẽ phải (lên rồi phải)"),
-        Glyph(symbol: "↲", name: "Xuống rồi trái"),
-        Glyph(symbol: "↳", name: "Xuống rồi phải"),
-        Glyph(symbol: "↶", name: "Quay đầu trái"),
-        Glyph(symbol: "↷", name: "Quay đầu phải"),
-        Glyph(symbol: "⇦", name: "Mũi tên rỗng trái"),
-        Glyph(symbol: "⇨", name: "Mũi tên rỗng phải"),
-        Glyph(symbol: "⇧", name: "Mũi tên rỗng lên"),
-        Glyph(symbol: "▲", name: "Tam giác lên"),
-        Glyph(symbol: "◀", name: "Tam giác trái"),
-        Glyph(symbol: "▶", name: "Tam giác phải"),
+    /// Đã xác nhận band vẽ được (khối mũi tên cơ bản U+2190–2197).
+    static let confirmed: [Glyph] = [
+        Glyph(symbol: "←", name: "Trái"),
+        Glyph(symbol: "→", name: "Phải"),
+        Glyph(symbol: "↑", name: "Thẳng"),
+        Glyph(symbol: "↓", name: "Xuống / quay đầu"),
+        Glyph(symbol: "↖", name: "Chếch trái"),
+        Glyph(symbol: "↗", name: "Chếch phải"),
     ]
 
-    /// Emoji mũi tên (có thể hiện màu, hoặc ô vuông nếu band không có font).
-    static let emoji: [Glyph] = [
-        Glyph(symbol: "⬅️", name: "Emoji trái"),
-        Glyph(symbol: "➡️", name: "Emoji phải"),
-        Glyph(symbol: "⬆️", name: "Emoji lên"),
-        Glyph(symbol: "⬇️", name: "Emoji xuống"),
-        Glyph(symbol: "↩️", name: "Emoji quay trái"),
-        Glyph(symbol: "↪️", name: "Emoji quay phải"),
-        Glyph(symbol: "⤴️", name: "Emoji cong lên"),
-        Glyph(symbol: "⤵️", name: "Emoji cong xuống"),
-        Glyph(symbol: "🔄", name: "Vòng xuyến / quay đầu"),
-        Glyph(symbol: "🏁", name: "Đã đến nơi"),
+    /// Ứng viên vòng 2: cùng khối, bộ ký tự Trung Quốc phổ biến, ASCII và hình học đơn giản.
+    static let candidates: [Glyph] = [
+        Glyph(symbol: "↘", name: "Chéo phải dưới"),
+        Glyph(symbol: "↙", name: "Chéo trái dưới"),
+        Glyph(symbol: "↔", name: "Hai chiều ngang"),
+        Glyph(symbol: "↕", name: "Hai chiều dọc"),
+        Glyph(symbol: "⇒", name: "Kéo theo phải"),
+        Glyph(symbol: "⇐", name: "Kéo theo trái"),
+        Glyph(symbol: "⇑", name: "Kéo theo lên"),
+        Glyph(symbol: "⇓", name: "Kéo theo xuống"),
+        Glyph(symbol: "⟵", name: "Dài trái"),
+        Glyph(symbol: "⟶", name: "Dài phải"),
+        Glyph(symbol: "↺", name: "Xoay ngược chiều"),
+        Glyph(symbol: "↻", name: "Xoay cùng chiều"),
+        Glyph(symbol: "➜", name: "Mũi tên đậm phải"),
+        Glyph(symbol: "➔", name: "Mũi tên mảnh phải"),
+        Glyph(symbol: "⤴", name: "Cong lên"),
+        Glyph(symbol: "⤵", name: "Cong xuống"),
+        Glyph(symbol: "△", name: "Tam giác rỗng lên"),
+        Glyph(symbol: "▽", name: "Tam giác rỗng xuống"),
+        Glyph(symbol: "◁", name: "Tam giác rỗng trái"),
+        Glyph(symbol: "▷", name: "Tam giác rỗng phải"),
+        Glyph(symbol: "‹", name: "Nháy đơn trái"),
+        Glyph(symbol: "›", name: "Nháy đơn phải"),
+        Glyph(symbol: "«", name: "Nháy kép trái"),
+        Glyph(symbol: "»", name: "Nháy kép phải"),
+        Glyph(symbol: "<", name: "ASCII trái"),
+        Glyph(symbol: ">", name: "ASCII phải"),
+        Glyph(symbol: "^", name: "ASCII lên"),
+        Glyph(symbol: "∧", name: "Và (lên)"),
+        Glyph(symbol: "∨", name: "Hoặc (xuống)"),
+        Glyph(symbol: "○", name: "Vòng tròn rỗng"),
+        Glyph(symbol: "●", name: "Chấm đặc"),
+        Glyph(symbol: "◎", name: "Vòng xuyến"),
+        Glyph(symbol: "★", name: "Sao (đích đến)"),
+        Glyph(symbol: "✓", name: "Dấu tích"),
     ]
 
-    static var all: [Glyph] { plain + emoji }
+    static var all: [Glyph] { confirmed + candidates }
 }

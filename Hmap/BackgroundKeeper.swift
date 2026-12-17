@@ -16,13 +16,13 @@ final class BackgroundKeeper: NSObject, ObservableObject, CLLocationManagerDeleg
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         manager.pausesLocationUpdatesAutomatically = false
-        manager.allowsBackgroundLocationUpdates = true
-        manager.showsBackgroundLocationIndicator = true
     }
 
     func start(minutes: Int, interval: TimeInterval, send: @escaping @MainActor (Int) -> Void) {
         stop()
         manager.requestWhenInUseAuthorization()
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
         manager.startUpdatingLocation()
         running = true
         sent = 0

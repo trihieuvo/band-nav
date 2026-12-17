@@ -34,15 +34,10 @@ struct ContentView: View {
 
                 Section("1. Ký tự band vẽ được") {
                     Button("Gửi tất cả ký tự trong 1 thông báo") { tester.sendAllGlyphs(delay: delay) }
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(Glyphs.all) { glyph in
-                            Button(glyph.symbol) { tester.sendGlyph(glyph, delay: delay) }
-                                .font(.title2)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                                .buttonStyle(.plain)
-                        }
-                    }
+                    Text("Đã xác nhận").font(.caption).foregroundStyle(.secondary)
+                    glyphGrid(Glyphs.confirmed)
+                    Text("Ứng viên vòng 2 (thử xem band hiện được không)").font(.caption).foregroundStyle(.secondary)
+                    glyphGrid(Glyphs.candidates)
                     Text("Chạm từng ký tự để gửi riêng. Xem band hiện chữ, hiện màu hay ô vuông.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -84,13 +79,25 @@ struct ContentView: View {
 
                 Section("Nhật ký") {
                     Button("Xoá thông báo đã gửi", role: .destructive) { tester.clearDelivered() }
-                    ForEach(tester.log, id: \.self) { line in
+                    ForEach(Array(tester.log.enumerated()), id: \.offset) { _, line in
                         Text(line).font(.system(.caption, design: .monospaced))
                     }
                 }
             }
             .navigationTitle("Hmap")
             .onAppear { tester.refreshAuthorization() }
+        }
+    }
+
+    private func glyphGrid(_ list: [Glyph]) -> some View {
+        LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(list) { glyph in
+                Button(glyph.symbol) { tester.sendGlyph(glyph, delay: delay) }
+                    .font(.title2)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .buttonStyle(.plain)
+            }
         }
     }
 }
