@@ -227,7 +227,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         if !force, Date().timeIntervalSince(lastSend) < minInterval { return false }
         lastSend = Date()
         let full = glyph.map { "\($0) \(title)" } ?? title
-        tester?.send(title: full, body: body, identifier: "hmap-nav")
+        tester?.send(title: full, body: body, identifier: UUID().uuidString)
         add("Gửi: \(full) | \(body)")
         return true
     }
