@@ -214,7 +214,7 @@ enum NavigationCore {
         if ns.domain == NSURLErrorDomain {
             return networkErrorMessage
         }
-        if ns.domain == "MKErrorDomain", let code = MKError.Code(rawValue: ns.code) {
+        if ns.domain == "MKErrorDomain", let raw = UInt(exactly: ns.code), let code = MKError.Code(rawValue: raw) {
             switch code {
             case .directionsNotFound:
                 return noRouteErrorMessage
