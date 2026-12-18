@@ -6,11 +6,16 @@ struct NavigatingOverlay: View {
 
     let onRecenter: () -> Void
     let onOverview: () -> Void
+    let onOpenSettings: () -> Void
 
     @State private var showEndConfirm = false
 
     var body: some View {
         VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                SettingsGearButton(action: onOpenSettings)
+            }
             if let message = nav.errorMessage {
                 ErrorBanner(message: message, onDismiss: { nav.errorMessage = nil })
             }

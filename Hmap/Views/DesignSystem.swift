@@ -72,6 +72,54 @@ extension View {
     }
 }
 
+/// ScrollView chỉ chiếm đúng chiều cao nội dung (tối đa `maxHeight`),
+/// để phần trống bên dưới không chặn chạm/kéo bản đồ.
+struct CappedScrollView<Content: View>: View {
+    let maxHeight: CGFloat
+    let showsIndicators: Bool
+    let defaultAnchor: UnitPoint?
+    private let content: Content
+
+    init(
+        maxHeight: CGFloat,
+        showsIndicators: Bool = false,
+        defaultAnchor: UnitPoint? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.maxHeight = maxHeight
+        self.showsIndicators = showsIndicators
+        self.defaultAnchor = defaultAnchor
+        self.content = content()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView(.vertical, showsIndicators: showsIndicators) {
+                content
+            }
+            .defaultScrollAnchor(defaultAnchor)
+        }
+        .frame(maxHeight: maxHeight)
+    }
+}
+
+/// Nút mở Cài đặt dùng chung ở các màn.
+struct SettingsGearButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape.fill")
+                .font(.title2)
+                .frame(width: 52, height: 52)
+                .background(.regularMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Cài đặt")
+    }
+}
+
 /// Chọn phương tiện bằng các nút lớn (≥52pt) thay cho segmented control nhỏ.
 struct TransportPicker: View {
     @Binding var selection: Transport

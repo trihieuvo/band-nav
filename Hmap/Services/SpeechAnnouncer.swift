@@ -8,6 +8,7 @@ final class SpeechAnnouncer: NSObject, AVSpeechSynthesizerDelegate {
 
     private let synthesizer = AVSpeechSynthesizer()
     private var activeUtteranceID: ObjectIdentifier?
+    private var activeCompletion: (@MainActor () -> Void)?
     private var isDucking = false
 
     private override init() {
@@ -16,10 +17,26 @@ final class SpeechAnnouncer: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func speak(_ text: String) {
+        speak(text, completion: nil)
+    }
+
+    func speak(_ text: String, completion: (@MainActor () -> Void)?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            completion?()
+            return
+        }
         if synthesizer.isSpeaking {
+            let previous = activeCompletion
+            activeCompletion = nil
+            activeUtteranceID = nil
             synthesizer.stopSpeaking(at: .immediate)
+            previous?()
+        } else if activeCompletion != nil {
+            let previous = activeCompletion
+            activeCompletion = nil
+            activeUtteranceID = nil
+            previous?()
         }
         activateSession()
         let utterance = AVSpeechUtterance(string: trimmed)
@@ -28,14 +45,18 @@ final class SpeechAnnouncer: NSObject, AVSpeechSynthesizerDelegate {
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
         activeUtteranceID = ObjectIdentifier(utterance)
+        activeCompletion = completion
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        let completion = activeCompletion
+        activeCompletion = nil
         activeUtteranceID = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        completion?()
         restoreSession()
     }
 
@@ -53,16 +74,21 @@ final class SpeechAnnouncer: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// Trả lại category giống BackgroundKeeper, không tắt session để không làm hỏng keeper.
+    /// Trả lại category giống BackgroundKeeper; tắt session để hệ thống trả âm lượng nhạc sau khi duck.
+    /// Nếu keeper đang chạy thì phát lại keeper sau khi deactivate.
     private func restoreSession() {
         guard isDucking else { return }
         isDucking = false
+        let session = AVAudioSession.sharedInstance()
+        let keeperWasRunning = BackgroundKeeper.shared.isRunning
         do {
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
             print("SpeechAnnouncer: \(error)")
+        }
+        if keeperWasRunning {
+            BackgroundKeeper.shared.restartAfterSessionReset()
         }
     }
 
@@ -70,7 +96,10 @@ final class SpeechAnnouncer: NSObject, AVSpeechSynthesizerDelegate {
         guard activeUtteranceID == identifier else { return }
         activeUtteranceID = nil
         if !synthesizer.isSpeaking {
+            let completion = activeCompletion
+            activeCompletion = nil
             restoreSession()
+            completion?()
         }
     }
 

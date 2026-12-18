@@ -65,17 +65,10 @@ struct DestinationOverlay: View {
                 .padding(.vertical, 8)
                 .background(.regularMaterial, in: Capsule())
             Spacer()
-            Button {
+            SettingsGearButton {
                 searchFocused = false
                 onOpenSettings()
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.title2)
-                    .frame(width: 52, height: 52)
-                    .background(.regularMaterial, in: Circle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Cài đặt")
         }
     }
 
@@ -134,15 +127,16 @@ struct DestinationOverlay: View {
                         .padding(12)
                 }
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(completer.suggestions.indices), id: \.self) { index in
-                            suggestionRow(index: index)
+                let items = completer.suggestions
+                CappedScrollView(maxHeight: 300) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { item in
+                            suggestionRow(item.element, showDivider: item.offset < items.count - 1)
                         }
                     }
                     .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 300)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -150,23 +144,21 @@ struct DestinationOverlay: View {
     }
 
     @ViewBuilder
-    private func suggestionRow(index: Int) -> some View {
-        if completer.suggestions.indices.contains(index) {
-            SuggestionRow(
-                title: completer.suggestions[index].title,
-                subtitle: completer.suggestions[index].subtitle
-            ) {
-                resolve(completer.suggestions[index])
-            }
-            .disabled(resolving)
-            if index < completer.suggestions.count - 1 {
-                Divider()
-            }
+    private func suggestionRow(_ suggestion: MKLocalSearchCompletion, showDivider: Bool) -> some View {
+        SuggestionRow(
+            title: suggestion.title,
+            subtitle: suggestion.subtitle
+        ) {
+            resolve(suggestion)
+        }
+        .disabled(resolving)
+        if showDivider {
+            Divider()
         }
     }
 
     private var bottomPanel: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        CappedScrollView(maxHeight: 430, defaultAnchor: .bottom) {
             VStack(spacing: 10) {
                 if !nav.preciseLocation && nav.userCoord != nil {
                     WarningBanner(message: "Vị trí đang ở chế độ gần đúng. Bật Vị trí chính xác trong Cài đặt để dẫn đường chính xác hơn.")
@@ -179,9 +171,8 @@ struct DestinationOverlay: View {
                 }
             }
             .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 430)
-        .defaultScrollAnchor(.bottom)
     }
 
     private var savedPlacesCard: some View {
@@ -268,16 +259,10 @@ struct DestinationOverlay: View {
                 Spacer(minLength: 0)
             }
             TransportPicker(selection: $nav.transport)
-            HStack(spacing: 10) {
-                Button("Bắt đầu") {
-                    begin(simulate: false)
-                }
-                .buttonStyle(PrimaryBigButtonStyle())
-                Button("Mô phỏng") {
-                    begin(simulate: true)
-                }
-                .buttonStyle(SecondaryBigButtonStyle())
+            Button("Bắt đầu") {
+                begin()
             }
+            .buttonStyle(PrimaryBigButtonStyle())
             saveMenu
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -347,24 +332,24 @@ struct DestinationOverlay: View {
         nav.selectPlace(place)
     }
 
-    private func begin(simulate: Bool) {
+    private func begin() {
         if let place = currentDestinationPlace(),
            place.id != places.home?.id,
            place.id != places.work?.id {
             places.addRecent(place)
         }
-        if !tester.authorized && !tester.permissionDenied {
+        if AppSettings.bandEnabled, !tester.authorized && !tester.permissionDenied {
             tester.requestAuthorization()
         }
         searchFocused = false
-        nav.start(simulate: simulate)
+        nav.start(simulate: false)
     }
 
     private func resolveFirstSuggestion() {
         if let first = completer.suggestions.first {
             resolve(first)
         } else if hasQuery {
-            resolveError = "Chưa có gợi ý. Thử nhập địa chỉ cụ thể hơn."
+            resolveFreeText()
         }
     }
 
@@ -379,10 +364,36 @@ struct DestinationOverlay: View {
                 completer.clear()
                 searchFocused = false
             } catch {
-                resolveError = "Không lấy được địa điểm: \(error.localizedDescription)"
+                resolveError = errorMessage(for: error)
             }
             resolving = false
         }
+    }
+
+    private func resolveFreeText() {
+        guard !resolving else { return }
+        let text = completer.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        resolving = true
+        resolveError = nil
+        Task { @MainActor in
+            do {
+                let place = try await completer.search(text)
+                nav.selectPlace(place)
+                completer.clear()
+                searchFocused = false
+            } catch {
+                resolveError = errorMessage(for: error)
+            }
+            resolving = false
+        }
+    }
+
+    private func errorMessage(for error: Error) -> String {
+        if let resolveError = error as? SearchCompleter.ResolveError {
+            return resolveError.localizedDescription
+        }
+        return "Không lấy được địa điểm. Kiểm tra mạng rồi thử lại."
     }
 }
 

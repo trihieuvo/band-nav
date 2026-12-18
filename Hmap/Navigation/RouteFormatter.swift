@@ -11,15 +11,30 @@ enum RouteFormatter {
         case .uTurn:
             return "\(maneuver.glyph) Quay đầu \(d)"
         case .arrive:
-            return "\(maneuver.glyph) Đến nơi"
+            return "\(maneuver.glyph) \(d)"
         default:
             return "\(maneuver.glyph) \(d)"
         }
     }
 
+    /// Thay các ký tự MapKit hay trả về mà band/ASCII không vẽ được.
+    static func asciiText(_ text: String) -> String {
+        var result = text
+        let replacements: [(String, String)] = [
+            ("–", "-"),
+            ("—", "-"),
+            ("•", "-"),
+            ("…", "...")
+        ]
+        for (from, to) in replacements {
+            result = result.replacingOccurrences(of: from, with: to)
+        }
+        return result
+    }
+
     /// Rút gọn tên đường/loại đường trong câu chỉ dẫn.
     static func abbreviateStreet(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = asciiText(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let words = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).map { String($0) }
         let twoWord: [String: String] = [
@@ -126,8 +141,10 @@ enum RouteFormatter {
     }
 
     static func speechText(maneuver: Maneuver, distance: Double, instruction: String) -> String {
-        let detail = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if maneuver == .arrive { return "Đến nơi." }
+        let detail = asciiText(instruction).trimmingCharacters(in: .whitespacesAndNewlines)
+        if maneuver == .arrive {
+            return "Còn \(spokenDistance(distance)) nữa đến nơi."
+        }
         let dist = spokenDistance(distance)
         let base: String
         if maneuver == .uTurn {

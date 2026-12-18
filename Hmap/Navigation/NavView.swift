@@ -13,6 +13,7 @@ struct NavView: View {
     @State private var showSettings = false
     @State private var showResumeAlert = false
     @State private var followsUser = true
+    @State private var lastTouchPoint: CGPoint?
 
     var body: some View {
         ZStack {
@@ -28,9 +29,6 @@ struct NavView: View {
         .alert("Tiếp tục chuyến đi?", isPresented: $showResumeAlert) {
             Button("Tiếp tục") {
                 nav.resumeResumableTrip(simulate: false)
-            }
-            Button("Mô phỏng") {
-                nav.resumeResumableTrip(simulate: true)
             }
             Button("Bỏ qua", role: .destructive) {
                 nav.discardResumableTrip()
@@ -72,6 +70,10 @@ struct NavView: View {
         .onChange(of: destinationKey) { _, _ in
             focusDestinationIfNeeded()
         }
+        .onChange(of: camera.positionedByUser) { _, positioned in
+            guard nav.state == .navigating, positioned else { return }
+            followsUser = false
+        }
     }
 
     // MARK: - Bản đồ
@@ -112,16 +114,25 @@ struct NavView: View {
             .mapControls {
                 MapCompass()
             }
+            .onMapCameraChange(frequency: .onEnd) { _ in
+                guard nav.state == .navigating else { return }
+                if camera.positionedByUser {
+                    followsUser = false
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard nav.state == .idle else { return }
+                        lastTouchPoint = value.location
+                    }
+            )
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.55, maximumDistance: 12)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-                    .onEnded { value in
-                        guard nav.state == .idle else { return }
-                        if case .second(true, let dragOpt) = value {
-                            guard let drag = dragOpt else { return }
-                            if let coordinate = proxy.convert(drag.location, from: .local) {
-                                nav.selectCoordinate(coordinate)
-                            }
+                    .onEnded { success in
+                        guard success, nav.state == .idle, let point = lastTouchPoint else { return }
+                        if let coordinate = proxy.convert(point, from: .local) {
+                            nav.selectCoordinate(coordinate)
                         }
                     }
             )
@@ -143,11 +154,15 @@ struct NavView: View {
         case .routing:
             RoutingOverlay()
         case .preview:
-            PreviewOverlay()
+            PreviewOverlay(onOpenSettings: { showSettings = true })
         case .navigating:
-            NavigatingOverlay(onRecenter: recenter, onOverview: showOverview)
+            NavigatingOverlay(
+                onRecenter: recenter,
+                onOverview: showOverview,
+                onOpenSettings: { showSettings = true }
+            )
         case .arrived:
-            ArrivedOverlay()
+            ArrivedOverlay(onOpenSettings: { showSettings = true })
         }
     }
 
@@ -178,13 +193,11 @@ struct NavView: View {
             followsUser = true
         case .routing:
             followsUser = true
-            showSettings = false
         case .preview:
             followsUser = true
             fitPreviewRoute()
         case .navigating:
             followsUser = true
-            showSettings = false
             followUserIfNeeded()
         case .arrived:
             followsUser = false

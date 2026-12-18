@@ -30,7 +30,6 @@ struct ContentView: View {
                 aboutSection
             }
             .navigationTitle("Cài đặt")
-            .preferredColorScheme(forceDark ? ColorScheme.dark : nil)
             .alert("Xoá điểm gần đây?", isPresented: $showClearRecentsConfirm) {
                 Button("Xoá", role: .destructive) {
                     places.clearRecents()
@@ -56,6 +55,7 @@ struct ContentView: View {
                 tester.refreshAuthorization()
             }
         }
+        .preferredColorScheme(forceDark ? ColorScheme.dark : nil)
     }
 
     private var routingSection: some View {

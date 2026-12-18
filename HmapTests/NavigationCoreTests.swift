@@ -178,4 +178,61 @@ final class NavigationCoreTests: XCTestCase {
         XCTAssertFalse(NavigationCore.isAcceptableAccuracy(65.01))
         XCTAssertFalse(NavigationCore.isAcceptableAccuracy(-1))
     }
+
+    // MARK: - Tốc độ mẫu thiếu speed, giãn cách mẫu, quy tắc bước kế, glyphs
+
+    func testFallbackSpeedUsesDistanceThenZeroAfterTenSeconds() {
+        XCTAssertEqual(
+            NavigationCore.fallbackSpeed(distanceFromPrevious: 30, dt: 5, currentSpeed: 8),
+            6,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            NavigationCore.fallbackSpeed(distanceFromPrevious: 30, dt: 10, currentSpeed: 8),
+            0
+        )
+        XCTAssertEqual(
+            NavigationCore.fallbackSpeed(distanceFromPrevious: 300, dt: 30, currentSpeed: 8),
+            0
+        )
+        XCTAssertEqual(
+            NavigationCore.fallbackSpeed(distanceFromPrevious: 30, dt: 0.1, currentSpeed: 8),
+            8
+        )
+    }
+
+    func testSampleDelaysSpacedThreeSeconds() {
+        XCTAssertEqual(NavigationCore.sampleDelays(baseDelay: 0, count: 4), [0.0, 3.0, 6.0, 9.0])
+        XCTAssertEqual(NavigationCore.sampleDelays(baseDelay: 10, count: 4), [10.0, 13.0, 16.0, 19.0])
+        XCTAssertEqual(NavigationCore.sampleDelays(baseDelay: 0, count: 0), [])
+    }
+
+    func testRouteStepPolicyOnlyDropsFinalOrVeryShortNextArrival() {
+        XCTAssertTrue(RouteStepPolicy.treatsNextAsArrival(isFinalStep: true, nextLength: 200))
+        XCTAssertTrue(RouteStepPolicy.treatsNextAsArrival(isFinalStep: false, nextLength: 5))
+        XCTAssertFalse(
+            RouteStepPolicy.treatsNextAsArrival(
+                isFinalStep: false,
+                nextLength: RouteStepPolicy.veryShortStepLength
+            )
+        )
+        XCTAssertFalse(RouteStepPolicy.treatsNextAsArrival(isFinalStep: false, nextLength: 100))
+    }
+
+    func testGlyphsMatchBandDocs() {
+        let confirmed = Set(Glyphs.confirmed.map(\.symbol))
+        for symbol in ["←", "→", "↑", "↓", "↖", "↗", "↘", "↙", "↔", "⇒", "◎", "★"] {
+            XCTAssertTrue(confirmed.contains(symbol), "Thiếu glyph đã xác nhận \(symbol)")
+        }
+        let candidates = Set(Glyphs.candidates.map(\.symbol))
+        XCTAssertTrue(candidates.contains("↕"))
+        let failed = Set(Glyphs.failed.map(\.symbol))
+        for symbol in ["⇐", "⇑", "⇓", "⟵", "⟶", "↺", "↻", "➜", "➔", "⤴", "⤵", "✓"] {
+            XCTAssertTrue(failed.contains(symbol), "Thiếu glyph lỗi \(symbol)")
+            XCTAssertFalse(confirmed.contains(symbol))
+            XCTAssertFalse(candidates.contains(symbol))
+        }
+        let all = Set(Glyphs.all.map(\.symbol))
+        XCTAssertTrue(all.isDisjoint(with: failed))
+    }
 }

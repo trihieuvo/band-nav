@@ -45,6 +45,17 @@ enum RouterError: LocalizedError {
     var errorDescription: String? { "Không tìm được tuyến đường" }
 }
 
+/// Quy tắc nhận bước kế tiếp là bước "đến nơi" thay cho một ngã rẽ.
+enum RouteStepPolicy {
+    /// Độ dài (m) tối đa để coi một bước đến nơi là bước rất ngắn.
+    static let veryShortStepLength = 15.0
+
+    /// Chỉ bỏ bước kế (gộp thành kết thúc đến nơi) khi nó là bước cuối hoặc rất ngắn.
+    static func treatsNextAsArrival(isFinalStep: Bool, nextLength: Double) -> Bool {
+        isFinalStep || nextLength < veryShortStepLength
+    }
+}
+
 /// Lấy tuyến từ Apple MapKit (miễn phí, không cần khoá API). Tách riêng để sau này đổi sang OSRM nếu cần.
 struct MapKitRouter {
     /// Lấy danh sách tuyến (tuyến đầu tiên là gợi ý tốt nhất của MapKit).
@@ -115,7 +126,12 @@ struct MapKitRouter {
                 break
             }
             let next = raw[i + 1]
-            if Geo.isArrival(next.instructions) {
+            let nextLength = Geo.length(next.polyline.coordinates)
+            if Geo.isArrival(next.instructions),
+               RouteStepPolicy.treatsNextAsArrival(
+                   isFinalStep: i + 1 == raw.count - 1,
+                   nextLength: nextLength
+               ) {
                 legs.append(NavLeg(instruction: step.instructions, distance: dist, coords: coords,
                                    endManeuver: .arrive, endText: "Đến nơi"))
                 break

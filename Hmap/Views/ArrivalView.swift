@@ -4,8 +4,14 @@ import SwiftUI
 struct ArrivedOverlay: View {
     @EnvironmentObject private var nav: NavigationEngine
 
+    let onOpenSettings: () -> Void
+
     var body: some View {
         VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                SettingsGearButton(action: onOpenSettings)
+            }
             if let message = nav.errorMessage {
                 ErrorBanner(message: message, onDismiss: { nav.errorMessage = nil })
             }

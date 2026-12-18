@@ -2,10 +2,11 @@ import Foundation
 import CoreLocation
 import MapKit
 import Combine
+import UIKit
 
 /// Lõi dẫn đường. API công khai cho UI:
 /// - Trạng thái: `state` (`idle → routing → preview → navigating → arrived`), `errorMessage`, `warningMessage`.
-/// - Tìm đích: `query`, `results`, `destination`, `selectCoordinate(_:)`, `select(_:)`, `selectPlace(_:)`, `search()`.
+/// - Tìm đích: `destination`, `selectCoordinate(_:)`, `select(_:)`, `selectPlace(_:)`.
 /// - Xem trước tuyến: `previewRoutes`, `selectedRouteIndex`, `selectedPreviewRoute`, `hasHighways`,
 ///   `selectPreviewRoute(_:)`, `startNavigation()`.
 /// - Bắt đầu/dừng/tiếp tục: `start(simulate:)`, `stop(silent:)`, `resumableTrip`,
@@ -23,8 +24,6 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     // MARK: - Tìm kiếm và lựa chọn
 
-    @Published var query = ""
-    @Published var results: [MKMapItem] = []
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var selectedPlace: SavedPlace?
     @Published var transport: Transport = .motorbike {
@@ -68,12 +67,12 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     /// Chuyến dở còn hiệu lực (< 6 giờ) để hỏi người dùng có tiếp tục không.
     @Published private(set) var resumableTrip: PendingTrip?
 
-    let keeper = BackgroundKeeper()
+    let keeper = BackgroundKeeper.shared
 
     weak var tester: NotificationTester? {
         didSet {
             tester?.onPermissionDenied = { [weak self] in
-                guard let self else { return }
+                guard let self, AppSettings.bandEnabled else { return }
                 self.errorMessage = NavigationCore.notificationPermissionMessage
                 self.add(NavigationCore.notificationPermissionMessage)
             }
@@ -100,6 +99,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     private var routingTimeoutTask: Task<Void, Never>?
     private var simTask: Task<Void, Never>?
     private var etaTask: Task<Void, Never>?
+    private var arrivalTeardownTask: Task<Void, Never>?
+    private var arrivalGeneration: Int?
+    private var arrivalBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var routingGeneration = 0
 
     private let minInterval = NavigationCore.minInterval
@@ -145,49 +147,12 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         }
     }
 
-    func search() {
-        guard state != .navigating else {
-            add("Không tìm kiếm khi đang dẫn đường")
-            return
-        }
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            results = []
-            return
-        }
-        errorMessage = nil
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = text
-        if let c = lastLocation?.coordinate ?? userCoord {
-            request.region = MKCoordinateRegion(center: c, latitudinalMeters: 30_000, longitudinalMeters: 30_000)
-        }
-        Task { [weak self] in
-            do {
-                let response = try await MKLocalSearch(request: request).start()
-                guard let self, self.state != .navigating else { return }
-                self.results = response.mapItems
-                if response.mapItems.isEmpty {
-                    self.errorMessage = "Không tìm thấy địa điểm phù hợp."
-                } else {
-                    self.errorMessage = nil
-                }
-                self.add("Tìm \"\(text)\": \(self.results.count) kết quả")
-            } catch {
-                guard let self else { return }
-                let message = "Tìm kiếm lỗi: \(NavigationCore.routeErrorMessage(error))"
-                self.errorMessage = message
-                self.add(message)
-            }
-        }
-    }
-
     /// Chọn một địa điểm đã lưu (Nhà / Cơ quan / gần đây).
     func selectPlace(_ place: SavedPlace) {
         guard prepareForNewDestination() else { return }
         selectedPlace = place
         destination = place.mapItem
         destination?.name = place.name
-        results = []
         errorMessage = nil
         add("Chọn đích: \(place.name)")
     }
@@ -201,7 +166,6 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         guard prepareForNewDestination() else { return }
         selectedPlace = nil
         destination = item
-        results = []
         errorMessage = nil
         add("Chọn đích: \(item.name ?? "không tên")")
     }
@@ -212,7 +176,6 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         item.name = "Điểm đã chọn"
         selectedPlace = nil
         destination = item
-        results = []
         errorMessage = nil
         add("Chọn đích trên bản đồ")
         let loc = CLLocation(latitude: c.latitude, longitude: c.longitude)
@@ -242,8 +205,10 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     // MARK: - Chuyến dở
 
     /// Đọc lại chuyến dở từ `PlaceStore` (nil nếu quá 6 giờ).
+    /// Không nạp chuyến đang chạy dở (đang tính/xem trước/đang đi) như chuyến có thể tiếp tục.
     @discardableResult
     func refreshResumableTrip() -> PendingTrip? {
+        guard state == .idle || state == .arrived else { return resumableTrip }
         let trip = PlaceStore.shared.pendingTrip(now: Date())
         resumableTrip = trip
         return trip
@@ -262,7 +227,6 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         destination = trip.place.mapItem
         destination?.name = trip.place.name
         transport = Transport(rawValue: trip.transport) ?? .motorbike
-        results = []
         errorMessage = nil
         add("Tiếp tục chuyến đi đến \(trip.place.name)")
         start(simulate: simulate)
@@ -309,7 +273,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         errorMessage = nil
         warningMessage = nil
         lastLocationErrorMessage = nil
-        if tester?.permissionDenied == true {
+        if AppSettings.bandEnabled, tester?.permissionDenied == true {
             errorMessage = NavigationCore.notificationPermissionMessage
             add(NavigationCore.notificationPermissionMessage)
         }
@@ -367,7 +331,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         lastSend = .distantPast
         applyRoute(r)
         state = .navigating
-        savePendingTrip(destination: dest)
+        if !simulate {
+            savePendingTrip(destination: dest)
+        }
         if simulate {
             manager.stopUpdatingLocation()
             manager.allowsBackgroundLocationUpdates = false
@@ -400,6 +366,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     func stop(silent: Bool = false) {
         let wasActive = state != .idle
         let hadTrip = state == .routing || state == .preview || state == .navigating || state == .arrived
+        cancelArrivalWait()
         routingGeneration += 1
         routingTask?.cancel()
         routingTask = nil
@@ -411,8 +378,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         etaTask = nil
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
-        SpeechAnnouncer.shared.stop()
         keeper.stop()
+        SpeechAnnouncer.shared.stop()
         if hadTrip {
             PlaceStore.shared.clearPendingTrip()
             resumableTrip = nil
@@ -455,6 +422,11 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         guard let dest = destination else {
             if !isReroute { fail("Chưa chọn đích đến.") }
             return
+        }
+        if !isReroute, state == .routing {
+            // Đã có toạ độ để gọi MKDirections: không cần GPS nữa trong lúc chờ mạng.
+            manager.stopUpdatingLocation()
+            manager.allowsBackgroundLocationUpdates = false
         }
         routingGeneration += 1
         let generation = routingGeneration
@@ -601,6 +573,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     private func fail(_ message: String) {
+        cancelArrivalWait()
         routingGeneration += 1
         routingTask?.cancel()
         routingTask = nil
@@ -612,8 +585,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         etaTask = nil
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
-        SpeechAnnouncer.shared.stop()
         keeper.stop()
+        SpeechAnnouncer.shared.stop()
         pendingStart = false
         simulate = false
         simulating = false
@@ -645,6 +618,7 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     private func resetForNewTrip() {
+        cancelArrivalWait()
         routingGeneration += 1
         routingTask?.cancel()
         routingTask = nil
@@ -656,8 +630,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         etaTask = nil
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
-        SpeechAnnouncer.shared.stop()
         keeper.stop()
+        SpeechAnnouncer.shared.stop()
         pendingStart = false
         simulate = false
         simulating = false
@@ -711,11 +685,11 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         if !(speed >= 0) {
             if let prev = lastMovementLocation {
                 let dt = location.timestamp.timeIntervalSince(prev.timestamp)
-                if dt > 0.2 && dt < 10 {
-                    speed = prev.distance(from: location) / dt
-                } else {
-                    speed = currentSpeed
-                }
+                speed = NavigationCore.fallbackSpeed(
+                    distanceFromPrevious: prev.distance(from: location),
+                    dt: dt,
+                    currentSpeed: currentSpeed
+                )
             } else {
                 speed = currentSpeed
             }
@@ -816,14 +790,11 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         simTask?.cancel()
         simTask = nil
         routingGeneration += 1
+        let generation = routingGeneration
         routingTask?.cancel()
         routingTask = nil
         routingTimeoutTask?.cancel()
         routingTimeoutTask = nil
-        manager.stopUpdatingLocation()
-        manager.allowsBackgroundLocationUpdates = false
-        SpeechAnnouncer.shared.stop()
-        keeper.stop()
         state = .arrived
         remainingDistance = 0
         remainingTime = 0
@@ -835,25 +806,70 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         PlaceStore.shared.clearPendingTrip()
         resumableTrip = nil
         add("Đã đến nơi")
-        let name = destination?.name ?? ""
+        // Giữ GPS/audio tới khi gửi xong thông báo đến nơi (và đọc xong nếu bật giọng nói).
+        beginArrivalDelivery(generation: generation)
+    }
+
+    private func cancelArrivalWait() {
+        arrivalGeneration = nil
+        arrivalTeardownTask?.cancel()
+        arrivalTeardownTask = nil
+        if arrivalBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(arrivalBackgroundTask)
+            arrivalBackgroundTask = .invalid
+        }
+    }
+
+    private func beginArrivalDelivery(generation: Int) {
+        cancelArrivalWait()
+        arrivalGeneration = generation
+        arrivalBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "HmapArrival") { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                self.finishArrivalDelivery(generation: generation)
+            }
+        }
+        arrivalTeardownTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.finishArrivalDelivery(generation: generation)
+        }
         if let tester {
             tester.clearNavigationNotifications { [weak self] in
-                guard let self, self.state == .arrived else { return }
-                self.notifyNavigation(
-                    title: "★ Đã đến nơi",
-                    body: name,
-                    spoken: "Đã đến nơi.",
-                    force: true
-                )
+                self?.deliverArrivalNotification(generation: generation)
             }
         } else {
-            notifyNavigation(
-                title: "★ Đã đến nơi",
-                body: name,
-                spoken: "Đã đến nơi.",
-                force: true
-            )
+            deliverArrivalNotification(generation: generation)
         }
+    }
+
+    private func deliverArrivalNotification(generation: Int) {
+        guard arrivalGeneration == generation, state == .arrived else { return }
+        let name = destination?.name ?? ""
+        notifyNavigation(
+            title: "★ Đã đến nơi",
+            body: name,
+            spoken: "Đã đến nơi.",
+            force: true
+        ) { [weak self] in
+            self?.finishArrivalDelivery(generation: generation)
+        }
+    }
+
+    private func finishArrivalDelivery(generation: Int) {
+        guard arrivalGeneration == generation else { return }
+        arrivalGeneration = nil
+        arrivalTeardownTask?.cancel()
+        arrivalTeardownTask = nil
+        if arrivalBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(arrivalBackgroundTask)
+            arrivalBackgroundTask = .invalid
+        }
+        guard state == .arrived, routingGeneration == generation else { return }
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        keeper.stop()
+        SpeechAnnouncer.shared.stop()
     }
 
     // MARK: - Thông báo / giọng nói
@@ -865,26 +881,63 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
         body: String,
         spoken: String? = nil,
         force: Bool = false,
-        isFinalMilestone: Bool = false
+        isFinalMilestone: Bool = false,
+        onComplete: (@MainActor () -> Void)? = nil
     ) -> Bool {
-        if tester?.permissionDenied == true {
+        let safeTitle = RouteFormatter.asciiText(title)
+        let safeBody = RouteFormatter.asciiText(body)
+        let safeSpoken = spoken.map { RouteFormatter.asciiText($0) }
+        let bandEnabled = AppSettings.bandEnabled
+        if bandEnabled, tester?.permissionDenied == true {
             errorMessage = NavigationCore.notificationPermissionMessage
         }
         if !force && !isFinalMilestone {
-            if Date().timeIntervalSince(lastSend) < minInterval { return false }
+            if Date().timeIntervalSince(lastSend) < minInterval {
+                onComplete?()
+                return false
+            }
         }
         lastSend = Date()
-        if AppSettings.bandEnabled {
-            tester?.send(
-                title: title,
-                body: body,
-                identifier: UUID().uuidString,
-                sound: !AppSettings.muteNotificationSound
-            )
+        let sentPart = bandEnabled && tester != nil
+        let shouldSpeak = AppSettings.voiceEnabled
+            && !(safeSpoken?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if sentPart {
+            add("Gửi: \(safeTitle) | \(safeBody)")
         }
-        add("Gửi: \(title) | \(body)")
-        if AppSettings.voiceEnabled, let spoken, !spoken.isEmpty {
-            SpeechAnnouncer.shared.speak(spoken)
+        if let onComplete {
+            let parts = (sentPart ? 1 : 0) + (shouldSpeak ? 1 : 0)
+            if parts == 0 {
+                onComplete()
+            } else {
+                let tracker = DeliveryTracker(parts: parts, onComplete: onComplete)
+                if sentPart {
+                    tester?.send(
+                        title: safeTitle,
+                        body: safeBody,
+                        identifier: UUID().uuidString,
+                        sound: !AppSettings.muteNotificationSound
+                    ) {
+                        tracker.partDone()
+                    }
+                }
+                if shouldSpeak, let safeSpoken {
+                    SpeechAnnouncer.shared.speak(safeSpoken) {
+                        tracker.partDone()
+                    }
+                }
+            }
+        } else {
+            if sentPart {
+                tester?.send(
+                    title: safeTitle,
+                    body: safeBody,
+                    identifier: UUID().uuidString,
+                    sound: !AppSettings.muteNotificationSound
+                )
+            }
+            if shouldSpeak, let safeSpoken {
+                SpeechAnnouncer.shared.speak(safeSpoken)
+            }
         }
         return true
     }
@@ -893,7 +946,10 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     private func startSimulation(route: NavRoute) {
         simTask?.cancel()
-        guard route.coords.count > 1 else { return }
+        guard route.coords.count > 1 else {
+            if state == .navigating { arrive() }
+            return
+        }
         let points = route.coords
         simTask = Task { [weak self] in
             var index = 0
@@ -926,6 +982,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
                 if self.state != .navigating { return }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
+            // Hết toạ độ tuyến mà vẫn đang dẫn đường: kết thúc như đã đến nơi.
+            guard !Task.isCancelled, let self, self.state == .navigating else { return }
+            self.arrive()
         }
     }
 
@@ -984,6 +1043,8 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
             case .authorizedAlways, .authorizedWhenInUse:
                 if self.state == .routing && self.pendingStart {
                     self.manager.startUpdatingLocation()
+                } else if self.state == .idle {
+                    self.manager.requestLocation()
                 }
             default:
                 break
@@ -993,12 +1054,9 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let message = NavigationCore.locationErrorMessage(error)
-        let denied: Bool
-        if let clError = error as? CLError, clError.code == .denied {
-            denied = true
-        } else {
-            denied = false
-        }
+        let clCode = (error as? CLError)?.code
+        let denied = clCode == .denied
+        let locationUnknown = clCode == .locationUnknown
         Task { @MainActor in
             if denied {
                 let permissionMessage = NavigationCore.locationPermissionMessage(for: .denied)
@@ -1010,7 +1068,21 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
                 }
                 return
             }
+            if locationUnknown && self.state == .routing && self.pendingStart {
+                // Đang chờ vị trí đầu tiên: để timeout xử lý, không fail ngay.
+                return
+            }
+            if self.state == .arrived {
+                return
+            }
             if self.state == .routing {
+                if !self.pendingStart {
+                    // Đã có vị trí, đang gọi MKDirections: tắt GPS, không huỷ request.
+                    self.manager.stopUpdatingLocation()
+                    self.manager.allowsBackgroundLocationUpdates = false
+                    self.add("Vị trí lỗi khi đang tính tuyến (bỏ qua): \(message)")
+                    return
+                }
                 self.fail(message)
             } else if self.state == .navigating {
                 self.lastLocationErrorMessage = message
@@ -1021,6 +1093,27 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
                 self.lastLocationErrorMessage = message
                 self.errorMessage = message
             }
+        }
+    }
+}
+
+@MainActor
+private final class DeliveryTracker {
+    private var remaining: Int
+    private var finished = false
+    private let onComplete: (@MainActor () -> Void)?
+
+    init(parts: Int, onComplete: (@MainActor () -> Void)?) {
+        self.remaining = parts
+        self.onComplete = onComplete
+    }
+
+    func partDone() {
+        guard !finished else { return }
+        remaining -= 1
+        if remaining <= 0 {
+            finished = true
+            onComplete?()
         }
     }
 }

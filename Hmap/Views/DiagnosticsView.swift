@@ -17,11 +17,22 @@ struct DiagnosticsView: View {
                     ok: location.precise
                 )
                 statusRow(title: "Độ chính xác GPS", value: accuracyText, ok: accuracyOK)
-                Button {
-                    location.request()
-                } label: {
-                    Label("Xin quyền vị trí", systemImage: "location.fill")
+                if !locationAuthorized {
+                    Button {
+                        if location.status == .denied || location.status == .restricted {
+                            AppSystemSettings.open()
+                        } else {
+                            location.request()
+                        }
+                    } label: {
+                        Label(
+                            location.status == .denied || location.status == .restricted
+                                ? "Mở Cài đặt vị trí"
+                                : "Xin quyền vị trí",
+                            systemImage: "location.fill"
+                        )
                         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    }
                 }
                 Button {
                     AppSystemSettings.open()
@@ -39,16 +50,27 @@ struct DiagnosticsView: View {
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button {
-                    tester.requestAuthorization()
-                } label: {
-                    Label("Xin quyền thông báo", systemImage: "bell")
+                if !tester.authorized {
+                    Button {
+                        if tester.permissionDenied {
+                            AppSystemSettings.open()
+                        } else {
+                            tester.requestAuthorization()
+                        }
+                    } label: {
+                        Label(
+                            tester.permissionDenied
+                                ? "Mở Cài đặt thông báo"
+                                : "Xin quyền thông báo",
+                            systemImage: "bell"
+                        )
                         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    }
                 }
                 Button {
                     AppSystemSettings.open()
                 } label: {
-                    Label("Mở Cài đặt thông báo", systemImage: "gearshape")
+                    Label("Mở Cài đặt iOS", systemImage: "gearshape")
                         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 }
             }

@@ -52,6 +52,7 @@ enum NavigationCore {
     static let routingTimeout: TimeInterval = 20
     static let thenThreshold = 150.0
     static let sampleNotificationLengths = [15, 25, 35, 50]
+    static let sampleSpacing: TimeInterval = 3
 
     static let notificationPermissionMessage = "Quyền thông báo bị tắt. Mở Cài đặt › Hmap › Thông báo để band nhận chỉ dẫn."
     static let networkErrorMessage = "Không có kết nối mạng. Kiểm tra Wi-Fi/4G rồi thử lại."
@@ -191,6 +192,21 @@ enum NavigationCore {
         horizontalAccuracy >= 0 && horizontalAccuracy <= limit
     }
 
+    /// Tốc độ suy ra khi mẫu GPS không có `speed` (< 0).
+    /// `dt >= 10` giây thì coi như đứng yên (0), tránh giữ tốc độ cũ.
+    static func fallbackSpeed(
+        distanceFromPrevious: Double,
+        dt: TimeInterval,
+        currentSpeed: Double
+    ) -> Double {
+        guard dt > 0.2 else { return currentSpeed }
+        if dt < 10 {
+            let calculated = distanceFromPrevious / dt
+            return calculated.isFinite && calculated >= 0 ? calculated : currentSpeed
+        }
+        return 0
+    }
+
     // MARK: - Thông báo lỗi tiếng Việt
 
     static func routeErrorMessage(_ error: Error) -> String {
@@ -266,6 +282,13 @@ enum NavigationCore {
     }
 
     // MARK: - Mẫu kiểm tra độ dài (feature 17)
+
+    /// Mốc thời gian gửi mẫu: cách nhau `sampleSpacing` giây, tính từ `baseDelay`.
+    static func sampleDelays(baseDelay: TimeInterval, count: Int) -> [TimeInterval] {
+        guard count > 0 else { return [] }
+        let base = max(0, baseDelay)
+        return (0..<count).map { base + Double($0) * sampleSpacing }
+    }
 
     /// Chuỗi dài đúng `length` ký tự, có dấu tiếng Việt và đánh số vị trí mỗi 5 ký tự.
     static func sampleNotificationText(length: Int, variant: Int) -> String {

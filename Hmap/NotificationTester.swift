@@ -72,7 +72,8 @@ final class NotificationTester: ObservableObject {
         sound: Bool = true,
         level: UNNotificationInterruptionLevel = .active,
         threadIdentifier: String = "hmap-nav",
-        cleanupOld: Bool = true
+        cleanupOld: Bool = true,
+        completion: (@MainActor () -> Void)? = nil
     ) {
         let content = UNMutableNotificationContent()
         content.title = title
@@ -84,16 +85,21 @@ final class NotificationTester: ObservableObject {
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         center.add(request) { [weak self] error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self else {
+                    completion?()
+                    return
+                }
                 let state = error.map { "lỗi \($0.localizedDescription)" } ?? "đã gửi"
                 self.add("\(title) | \(body) | id=\(identifier.prefix(8)) → \(state)")
                 if let error {
                     self.errorMessage = "Gửi thông báo lỗi: \(error.localizedDescription)"
+                    completion?()
                     return
                 }
                 if cleanupOld && AppSettings.cleanupNotifications {
                     self.cleanupOldNotifications()
                 }
+                completion?()
             }
         }
     }
@@ -162,14 +168,15 @@ final class NotificationTester: ObservableObject {
     // MARK: - Phép thử 17: mẫu độ dài 15/25/35/50 ký tự
 
     /// Gửi 4 thông báo, mỗi thông báo có tiêu đề và nội dung dài đúng 15/25/35/50 ký tự,
-    /// có dấu tiếng Việt và đánh số vị trí mỗi 5 ký tự.
+    /// có dấu tiếng Việt và đánh số vị trí mỗi 5 ký tự, cách nhau 3 giây.
     func sendLengthSamples(delay: TimeInterval = 0) {
+        let delays = NavigationCore.sampleDelays(baseDelay: delay, count: Self.sampleLengths.count)
         for (index, length) in Self.sampleLengths.enumerated() {
             let title = NavigationCore.sampleNotificationText(length: length, variant: index * 2)
             let body = NavigationCore.sampleNotificationText(length: length, variant: index * 2 + 1)
-            send(title: title, body: body, delay: delay, cleanupOld: false)
+            send(title: title, body: body, delay: delays[index], cleanupOld: false)
         }
-        add("Đã gửi mẫu tiêu đề/nội dung 15/25/35/50 ký tự")
+        add("Đã xếp lịch mẫu tiêu đề/nội dung 15/25/35/50 ký tự, cách nhau 3 giây")
     }
 
     /// Alias dễ đọc cho UI.

@@ -8,7 +8,16 @@ final class RouteFormatterTests: XCTestCase {
         XCTAssertEqual(RouteFormatter.turnTitle(maneuver: .right, distance: 200), "→ 200 m")
         XCTAssertEqual(RouteFormatter.turnTitle(maneuver: .uTurn, distance: 80), "↓ Quay đầu 80 m")
         XCTAssertEqual(RouteFormatter.turnTitle(maneuver: .roundabout, distance: 120), "◎ 120 m")
-        XCTAssertEqual(RouteFormatter.turnTitle(maneuver: .arrive, distance: 10), "★ Đến nơi")
+        XCTAssertEqual(RouteFormatter.turnTitle(maneuver: .arrive, distance: 300), "★ 300 m")
+    }
+
+    func testAsciiTextReplacesMapKitPunctuation() {
+        XCTAssertEqual(RouteFormatter.asciiText("A – B — C • D … E"), "A - B - C - D ... E")
+        let body = RouteFormatter.notificationBody(instruction: "Rẽ phải vào Đường A–B", then: "")
+        XCTAssertFalse(body.contains("–"))
+        let speech = RouteFormatter.speechText(maneuver: .right, distance: 80, instruction: "Rẽ phải vào Đường A—B")
+        XCTAssertFalse(speech.contains("—"))
+        XCTAssertTrue(speech.contains("A-B"))
     }
 
     func testAbbreviateStreet() {
@@ -48,7 +57,10 @@ final class RouteFormatterTests: XCTestCase {
     func testSpeechText() {
         XCTAssertEqual(RouteFormatter.spokenDistance(80), "80 mét")
         XCTAssertEqual(RouteFormatter.spokenDistance(1500), "1,5 ki-lô-mét")
-        XCTAssertEqual(RouteFormatter.speechText(maneuver: .arrive, distance: 10, instruction: "Đến nơi"), "Đến nơi.")
+        XCTAssertEqual(
+            RouteFormatter.speechText(maneuver: .arrive, distance: 300, instruction: "Đến nơi"),
+            "Còn 300 mét nữa đến nơi."
+        )
         let speech = RouteFormatter.speechText(maneuver: .right, distance: 80, instruction: "Rẽ phải vào Đường Nguyễn Huệ")
         XCTAssertTrue(speech.contains("Rẽ phải sau 80 mét"))
         let uturn = RouteFormatter.speechText(maneuver: .uTurn, distance: 80, instruction: "Quay đầu")

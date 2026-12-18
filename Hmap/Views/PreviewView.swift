@@ -4,8 +4,14 @@ import SwiftUI
 struct PreviewOverlay: View {
     @EnvironmentObject private var nav: NavigationEngine
 
+    let onOpenSettings: () -> Void
+
     var body: some View {
         VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                SettingsGearButton(action: onOpenSettings)
+            }
             if let message = nav.errorMessage {
                 ErrorBanner(message: message, onDismiss: { nav.errorMessage = nil })
             }
@@ -42,7 +48,7 @@ struct PreviewOverlay: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ScrollView {
+                CappedScrollView(maxHeight: 250) {
                     VStack(spacing: 8) {
                         ForEach(Array(nav.previewRoutes.indices), id: \.self) { index in
                             RouteOptionRow(
@@ -55,8 +61,8 @@ struct PreviewOverlay: View {
                         }
                     }
                     .padding(.vertical, 2)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxHeight: 250)
             }
             if let warning = nav.warningMessage {
                 WarningBanner(message: warning)
