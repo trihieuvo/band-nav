@@ -15,8 +15,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [location, audio]
-        NSLocationWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
-        NSLocationAlwaysAndWhenInUseUsageDescription: Hmap dùng vị trí để giữ app chạy nền khi thử thông báo.
+        NSLocationWhenInUseUsageDescription: Hmap dùng vị trí để dẫn đường và báo rẽ sang Huawei Band 9.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Hmap dùng vị trí khi đang dẫn đường, kể cả khi tắt màn hình, để giữ tuyến và báo rẽ sang Huawei Band 9.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trihieuvo.hmap
@@ -24,3 +24,29 @@ targets:
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
         CODE_SIGNING_ALLOWED: NO
+  HmapTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [HmapTests]
+    dependencies:
+      - target: Hmap
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trihieuvo.hmaptests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Hmap.app/Hmap"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Hmap:
+    build:
+      targets:
+        Hmap: all
+        HmapTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: HmapTests

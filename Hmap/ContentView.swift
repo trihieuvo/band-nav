@@ -1,86 +1,162 @@
 import SwiftUI
 
+/// Màn Cài đặt (sheet). Mặc định @AppStorage khớp đúng AppSettings.registerDefaults().
 struct ContentView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var nav: NavigationEngine
     @EnvironmentObject private var tester: NotificationTester
+    @EnvironmentObject private var places: PlaceStore
 
-    @State private var delay: Double = 0
-    @State private var sameID = true
-    @State private var removeFirst = false
-    @State private var interval: Double = 8
+    @AppStorage(SettingsKey.avoidHighways) private var avoidHighways = true
+    @AppStorage(SettingsKey.avoidTolls) private var avoidTolls = false
+    @AppStorage(SettingsKey.bandEnabled) private var bandEnabled = true
+    @AppStorage(SettingsKey.speedBasedMilestones) private var speedBasedMilestones = true
+    @AppStorage(SettingsKey.muteNotificationSound) private var muteNotificationSound = false
+    @AppStorage(SettingsKey.cleanupNotifications) private var cleanupNotifications = true
+    @AppStorage(SettingsKey.keepScreenOn) private var keepScreenOn = true
+    @AppStorage(SettingsKey.forceDark) private var forceDark = false
+    @AppStorage(SettingsKey.voiceEnabled) private var voiceEnabled = false
 
-    private let columns = [GridItem(.adaptive(minimum: 56))]
+    @State private var showClearRecentsConfirm = false
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("0. Quyền") {
-                    HStack {
-                        Text(tester.authorized ? "Thông báo: đã cấp" : "Thông báo: chưa cấp")
-                        Spacer()
-                        Button("Xin quyền") { tester.requestAuthorization() }
-                    }
-                    Picker("Gửi sau", selection: $delay) {
-                        Text("Ngay").tag(0.0)
-                        Text("10 giây").tag(10.0)
-                        Text("30 giây").tag(30.0)
-                        Text("60 giây").tag(60.0)
-                    }
-                    Text("Chọn 10–60 giây rồi khoá máy để thử phép thử 3 (iPhone khoá).")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("1. Ký tự band vẽ được") {
-                    Button("Gửi tất cả ký tự trong 1 thông báo") { tester.sendAllGlyphs(delay: delay) }
-                    Text("Đã xác nhận").font(.caption).foregroundStyle(.secondary)
-                    glyphGrid(Glyphs.confirmed)
-                    Text("Ứng viên vòng 2 (thử xem band hiện được không)").font(.caption).foregroundStyle(.secondary)
-                    glyphGrid(Glyphs.candidates)
-                    Text("Chạm từng ký tự để gửi riêng. Xem band hiện chữ, hiện màu hay ô vuông.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("2. Cùng identifier có thay chữ cũ không") {
-                    Toggle("Dùng cùng identifier", isOn: $sameID)
-                    Toggle("Xoá thông báo cũ trước khi gửi", isOn: $removeFirst)
-                    Stepper("Cách nhau \(Int(interval)) giây", value: $interval, in: 3...30)
-                    HStack {
-                        Button("Chạy 500→200→80→30 m") {
-                            tester.runCountdown(sameIdentifier: sameID, removeBeforeSend: removeFirst, interval: interval)
-                        }
-                        Spacer()
-                        Button("Dừng", role: .destructive) { tester.stopCountdown() }
-                    }
-                }
-
-                Section("5. Không rung / im lặng") {
-                    Button("A. Bình thường (có âm)") { tester.sendQuiet(.normal, delay: delay) }
-                    Button("B. Không âm (active)") { tester.sendQuiet(.noSound, delay: delay) }
-                    Button("C. Passive (không âm)") { tester.sendQuiet(.passive, delay: delay) }
-                    Text("Chọn \"Gửi sau\" 10 giây, bấm một nút, rồi khoá máy. Xem band có rung, sáng màn hình hay chỉ hiện lặng lẽ. Bấm lần lượt A, B, C cách nhau vài giây.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("Nhật ký") {
-                    Button("Xoá thông báo đã gửi", role: .destructive) { tester.clearDelivered() }
-                    ForEach(Array(tester.log.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.system(.caption, design: .monospaced))
-                    }
-                }
+            List {
+                routingSection
+                notificationSection
+                screenSection
+                placesSection
+                toolsSection
+                aboutSection
             }
-            .navigationTitle("Hmap")
-            .onAppear { tester.refreshAuthorization() }
+            .navigationTitle("Cài đặt")
+            .preferredColorScheme(forceDark ? ColorScheme.dark : nil)
+            .alert("Xoá điểm gần đây?", isPresented: $showClearRecentsConfirm) {
+                Button("Xoá", role: .destructive) {
+                    places.clearRecents()
+                }
+                Button("Huỷ", role: .cancel) { }
+            } message: {
+                Text("Danh sách 5 điểm gần đây sẽ bị xoá. Nhà và Cơ quan vẫn được giữ.")
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Button("Xong") {
+                        dismiss()
+                    }
+                    .buttonStyle(PrimaryBigButtonStyle())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                .frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial)
+            }
+            .onAppear {
+                nav.refreshResumableTrip()
+                tester.refreshAuthorization()
+            }
         }
     }
 
-    private func glyphGrid(_ list: [Glyph]) -> some View {
-        LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(list) { glyph in
-                Button(glyph.symbol) { tester.sendGlyph(glyph, delay: delay) }
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                    .buttonStyle(.plain)
-            }
+    private var routingSection: some View {
+        Section {
+            settingsToggle("Tránh cao tốc", isOn: $avoidHighways)
+            settingsToggle("Tránh đường thu phí", isOn: $avoidTolls)
+            settingsToggle("Mốc báo theo tốc độ", isOn: $speedBasedMilestones)
+        } header: {
+            Text("Dẫn đường")
+        } footer: {
+            Text("Xe máy luôn tránh cao tốc. Mốc báo theo tốc độ dùng thời gian tới chỗ rẽ, tối đa 3 mốc mỗi ngã rẽ.")
         }
+    }
+
+    private var notificationSection: some View {
+        Section {
+            settingsToggle("Gửi thông báo sang band", isOn: $bandEnabled)
+            settingsToggle("Tắt âm thông báo", isOn: $muteNotificationSound)
+            settingsToggle("Tự dọn thông báo cũ", isOn: $cleanupNotifications)
+            settingsToggle("Đọc hướng dẫn bằng giọng nói", isOn: $voiceEnabled)
+        } header: {
+            Text("Thông báo & giọng nói")
+        } footer: {
+            Text("Giọng đọc tiếng Việt mặc định tắt; bật khi bạn muốn nghe hướng dẫn.")
+        }
+    }
+
+    private var screenSection: some View {
+        Section {
+            settingsToggle("Giữ màn hình sáng khi dẫn đường", isOn: $keepScreenOn)
+            settingsToggle("Giao diện tối", isOn: $forceDark)
+        } header: {
+            Text("Màn hình")
+        } footer: {
+            Text("Tắt giao diện tối để dùng theo cài đặt Hệ thống của iOS.")
+        }
+    }
+
+    private var placesSection: some View {
+        Section {
+            Text(placesSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if !places.recents.isEmpty {
+                Button(role: .destructive) {
+                    showClearRecentsConfirm = true
+                } label: {
+                    Label("Xoá điểm gần đây", systemImage: "trash")
+                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                }
+            }
+            if nav.resumableTrip != nil {
+                Button(role: .destructive) {
+                    nav.discardResumableTrip()
+                } label: {
+                    Label("Xoá chuyến đang lưu", systemImage: "trash")
+                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                }
+            }
+        } header: {
+            Text("Địa điểm")
+        }
+    }
+
+    private var toolsSection: some View {
+        Section {
+            NavigationLink {
+                DiagnosticsView()
+            } label: {
+                Label("Chẩn đoán quyền & thiết bị", systemImage: "stethoscope")
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            }
+            NavigationLink {
+                AdvancedView()
+            } label: {
+                Label("Nâng cao", systemImage: "slider.horizontal.3")
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            }
+        } header: {
+            Text("Kiểm tra")
+        } footer: {
+            Text("Nâng cao gồm mô phỏng, nhật ký và phòng thử Band 9.")
+        }
+    }
+
+    private var aboutSection: some View {
+        Section("Giới thiệu") {
+            Text("Hmap dẫn đường xe máy và gửi chỉ dẫn sang Huawei Band 9 qua thông báo cục bộ.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var placesSummary: String {
+        let home = places.home?.name ?? "chưa đặt"
+        let work = places.work?.name ?? "chưa đặt"
+        return "Nhà: \(home) · Cơ quan: \(work) · Gần đây: \(places.recents.count)/5"
+    }
+
+    private func settingsToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .frame(minHeight: 52)
     }
 }

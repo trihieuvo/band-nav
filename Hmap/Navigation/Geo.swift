@@ -46,6 +46,17 @@ enum Maneuver: Equatable {
 }
 
 enum Geo {
+    /// Kết quả chiếu một điểm lên đường. `off` là khoảng lệch thật,
+    /// `cost` có thể cộng thêm phạt hướng khi có `course`.
+    struct Projection {
+        let off: Double
+        let remaining: Double
+        let cost: Double
+        let segmentIndex: Int
+        let segmentBearing: Double?
+        let headingDifference: Double?
+    }
+
     static func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         CLLocation(latitude: a.latitude, longitude: a.longitude)
             .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
@@ -123,9 +134,22 @@ enum Geo {
         return .uTurn
     }
 
-    /// Chiếu điểm lên đường. Trả về khoảng lệch (m) và quãng còn lại tới cuối đường (m).
-    static func project(_ p: CLLocationCoordinate2D, on line: [CLLocationCoordinate2D]) -> (off: Double, remaining: Double) {
-        guard line.count > 1 else { return (distance(p, line.first ?? p), 0) }
+    /// Chiếu điểm lên đường, có thể xét `course` (chỉ nên bật khi tốc độ > 3 m/s
+    /// và course hợp lệ) để không chọn nhầm làn/đoạn đường song song ngược chiều
+    /// hoặc nhánh quay đầu.
+    static func detailedProjection(
+        _ p: CLLocationCoordinate2D,
+        on line: [CLLocationCoordinate2D],
+        course: Double? = nil,
+        applyCourse: Bool = false
+    ) -> Projection {
+        guard let first = line.first else {
+            return Projection(off: 0, remaining: 0, cost: 0, segmentIndex: 0, segmentBearing: nil, headingDifference: nil)
+        }
+        guard line.count > 1 else {
+            let off = distance(p, first)
+            return Projection(off: off, remaining: 0, cost: off, segmentIndex: 0, segmentBearing: nil, headingDifference: nil)
+        }
         let lat0 = p.latitude * .pi / 180
         let kx = cos(lat0) * 111_320.0
         let ky = 110_574.0
@@ -137,9 +161,16 @@ enum Geo {
         for i in 0..<(pts.count - 1) {
             segLen.append(hypot(pts[i + 1].0 - pts[i].0, pts[i + 1].1 - pts[i].1))
         }
+        let validCourse: Double? = {
+            guard applyCourse, let c = course, c.isFinite, c >= 0, c <= 360 else { return nil }
+            return c
+        }()
         var bestOff = Double.infinity
+        var bestCost = Double.infinity
         var bestIndex = 0
         var bestT = 0.0
+        var bestBearing: Double?
+        var bestHeadingDiff: Double?
         for i in 0..<(pts.count - 1) {
             let (x1, y1) = pts[i], (x2, y2) = pts[i + 1]
             let dx = x2 - x1, dy = y2 - y1
@@ -147,17 +178,41 @@ enum Geo {
             // Điểm p nằm ở gốc (0,0).
             let t = len2 > 0 ? max(0, min(1, (-x1 * dx - y1 * dy) / len2)) : 0
             let off = hypot(x1 + t * dx, y1 + t * dy)
-            if off < bestOff {
+            let segBearing = bearing(line[i], line[i + 1])
+            var diff: Double?
+            var cost = off
+            if let c = validCourse {
+                let d = abs(normalize(segBearing - c))
+                diff = d
+                cost += d / 2.0 // phạt theo độ lệch hướng, đơn vị ~mét
+            }
+            if cost < bestCost {
+                bestCost = cost
                 bestOff = off
                 bestIndex = i
                 bestT = t
+                bestBearing = segBearing
+                bestHeadingDiff = diff
             }
         }
         var remaining = (1 - bestT) * segLen[bestIndex]
         if bestIndex + 1 < segLen.count {
             remaining += segLen[(bestIndex + 1)...].reduce(0, +)
         }
-        return (bestOff, remaining)
+        return Projection(
+            off: bestOff,
+            remaining: remaining,
+            cost: bestCost,
+            segmentIndex: bestIndex,
+            segmentBearing: bestBearing,
+            headingDifference: bestHeadingDiff
+        )
+    }
+
+    /// Chiếu điểm lên đường. Trả về khoảng lệch (m) và quãng còn lại tới cuối đường (m).
+    static func project(_ p: CLLocationCoordinate2D, on line: [CLLocationCoordinate2D]) -> (off: Double, remaining: Double) {
+        let projection = detailedProjection(p, on: line)
+        return (projection.off, projection.remaining)
     }
 
     static func format(_ meters: Double) -> String {

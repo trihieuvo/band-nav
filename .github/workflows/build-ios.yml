@@ -17,6 +17,12 @@ jobs:
         run: brew install xcodegen
       - name: Tạo project Xcode
         run: xcodegen generate
+      - name: Chạy test trên simulator
+        run: |
+          xcodebuild test -project Hmap.xcodeproj -scheme Hmap \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -derivedDataPath build-tests \
+            CODE_SIGNING_ALLOWED=NO
       - name: Build (không ký)
         run: |
           xcodebuild -project Hmap.xcodeproj -scheme Hmap \

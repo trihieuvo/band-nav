@@ -7,16 +7,16 @@ struct HmapApp: App {
     @StateObject private var tester = NotificationTester()
     @StateObject private var nav = NavigationEngine()
 
+    init() {
+        AppSettings.registerDefaults()
+    }
+
     var body: some Scene {
         WindowGroup {
-            TabView {
-                NavView()
-                    .tabItem { Label("Dẫn đường", systemImage: "location.north.fill") }
-                ContentView()
-                    .tabItem { Label("Thử nghiệm", systemImage: "wrench.and.screwdriver") }
-            }
-            .environmentObject(tester)
-            .environmentObject(nav)
+            RootView()
+                .environmentObject(tester)
+                .environmentObject(nav)
+                .environmentObject(PlaceStore.shared)
         }
     }
 }

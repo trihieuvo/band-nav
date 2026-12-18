@@ -3,20 +3,43 @@ import UserNotifications
 
 @MainActor
 final class NotificationTester: ObservableObject {
+    static let navigationThreadIdentifier = "hmap-nav"
+    static let maxKeptNotifications = 2
+    static let sampleLengths = NavigationCore.sampleNotificationLengths
+
     @Published var authorized = false
+    @Published var permissionDenied = false
+    @Published var errorMessage: String?
     @Published var log: [String] = []
+
+    /// Engine đăng ký để đưa lỗi quyền thông báo lên `NavigationEngine.errorMessage`.
+    var onPermissionDenied: (@MainActor () -> Void)?
 
     private let center = UNUserNotificationCenter.current()
     private var countdownTask: Task<Void, Never>?
+
+    init() {
+        AppSettings.registerDefaults()
+    }
 
     func requestAuthorization() {
         Task {
             do {
                 let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
                 authorized = granted
+                permissionDenied = !granted
+                if granted {
+                    if errorMessage == NavigationCore.notificationPermissionMessage {
+                        errorMessage = nil
+                    }
+                } else {
+                    errorMessage = NavigationCore.notificationPermissionMessage
+                    onPermissionDenied?()
+                }
                 add("Quyền thông báo: \(granted ? "đã cấp" : "người dùng từ chối")")
             } catch {
                 let e = error as NSError
+                errorMessage = "Xin quyền thông báo lỗi: \(e.localizedDescription)"
                 add("Xin quyền LỖI: \(e.domain) code=\(e.code) \(e.localizedDescription)")
             }
         }
@@ -27,6 +50,13 @@ final class NotificationTester: ObservableObject {
             let settings = await center.notificationSettings()
             let status = settings.authorizationStatus
             authorized = status == .authorized || status == .provisional || status == .ephemeral
+            permissionDenied = status == .denied
+            if permissionDenied {
+                errorMessage = NavigationCore.notificationPermissionMessage
+                onPermissionDenied?()
+            } else if authorized, errorMessage == NavigationCore.notificationPermissionMessage {
+                errorMessage = nil
+            }
             add("Trạng thái quyền hiện tại: \(status.rawValue) (0=chưa hỏi,1=từ chối,2=đã cấp)")
         }
     }
@@ -40,19 +70,30 @@ final class NotificationTester: ObservableObject {
         identifier: String = UUID().uuidString,
         delay: TimeInterval = 0,
         sound: Bool = true,
-        level: UNNotificationInterruptionLevel = .active
+        level: UNNotificationInterruptionLevel = .active,
+        threadIdentifier: String = "hmap-nav",
+        cleanupOld: Bool = true
     ) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = sound ? .default : nil
         content.interruptionLevel = level
+        content.threadIdentifier = threadIdentifier
         let trigger = delay > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false) : nil
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         center.add(request) { [weak self] error in
             Task { @MainActor in
+                guard let self else { return }
                 let state = error.map { "lỗi \($0.localizedDescription)" } ?? "đã gửi"
-                self?.add("\(title) | \(body) | id=\(identifier.prefix(8)) → \(state)")
+                self.add("\(title) | \(body) | id=\(identifier.prefix(8)) → \(state)")
+                if let error {
+                    self.errorMessage = "Gửi thông báo lỗi: \(error.localizedDescription)"
+                    return
+                }
+                if cleanupOld && AppSettings.cleanupNotifications {
+                    self.cleanupOldNotifications()
+                }
             }
         }
     }
@@ -100,10 +141,12 @@ final class NotificationTester: ObservableObject {
                 if removeBeforeSend {
                     self.center.removeDeliveredNotifications(withIdentifiers: [fixedID])
                 }
+                // Dùng → đã xác nhận band 9 vẽ được (không dùng ký tự góc vuông).
                 self.send(
-                    title: "↱ Rẽ phải sau \(step)",
+                    title: "→ Rẽ phải sau \(step)",
                     body: "Đường Nguyễn Huệ",
-                    identifier: sameIdentifier ? fixedID : UUID().uuidString
+                    identifier: sameIdentifier ? fixedID : UUID().uuidString,
+                    cleanupOld: false
                 )
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
@@ -114,6 +157,67 @@ final class NotificationTester: ObservableObject {
     func stopCountdown() {
         countdownTask?.cancel()
         add("Dừng đếm lùi")
+    }
+
+    // MARK: - Phép thử 17: mẫu độ dài 15/25/35/50 ký tự
+
+    /// Gửi 4 thông báo, mỗi thông báo có tiêu đề và nội dung dài đúng 15/25/35/50 ký tự,
+    /// có dấu tiếng Việt và đánh số vị trí mỗi 5 ký tự.
+    func sendLengthSamples(delay: TimeInterval = 0) {
+        for (index, length) in Self.sampleLengths.enumerated() {
+            let title = NavigationCore.sampleNotificationText(length: length, variant: index * 2)
+            let body = NavigationCore.sampleNotificationText(length: length, variant: index * 2 + 1)
+            send(title: title, body: body, delay: delay, cleanupOld: false)
+        }
+        add("Đã gửi mẫu tiêu đề/nội dung 15/25/35/50 ký tự")
+    }
+
+    /// Alias dễ đọc cho UI.
+    func sendSampleLengths(delay: TimeInterval = 0) {
+        sendLengthSamples(delay: delay)
+    }
+
+    // MARK: - Dọn thông báo
+
+    /// Giữ tối đa `maxKeptNotifications` thông báo mới nhất của app (thread "hmap-nav").
+    private func cleanupOldNotifications() {
+        let keep = Self.maxKeptNotifications
+        let center = self.center
+        let thread = NotificationTester.navigationThreadIdentifier
+        Task {
+            // Chờ thông báo vừa gửi vào danh sách đã hiển thị rồi mới cắt bớt cũ.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            center.getDeliveredNotifications { notifications in
+                let mine = notifications
+                    .filter { $0.request.content.threadIdentifier == thread }
+                    .sorted { $0.date > $1.date }
+                guard mine.count > keep else { return }
+                let ids = mine.dropFirst(keep).map { $0.request.identifier }
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+        }
+    }
+
+    /// Xoá hết thông báo điều hướng đã gửi nếu bật cài đặt dọn tự động.
+    /// `completion` chạy trên main sau khi xoá xong (dùng để gửi thông báo đến nơi sau khi dọn).
+    func clearNavigationNotifications(completion: (@MainActor () -> Void)? = nil) {
+        guard AppSettings.cleanupNotifications else {
+            completion?()
+            return
+        }
+        let center = self.center
+        let thread = NotificationTester.navigationThreadIdentifier
+        center.getDeliveredNotifications { notifications in
+            let ids = notifications
+                .filter { $0.request.content.threadIdentifier == thread }
+                .map { $0.request.identifier }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+            if let completion {
+                Task { @MainActor in completion() }
+            }
+        }
     }
 
     func clearDelivered() {

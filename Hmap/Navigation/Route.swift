@@ -11,8 +11,9 @@ enum Transport: String, CaseIterable, Identifiable {
 
     var mapKit: MKDirectionsTransportType { self == .walking ? .walking : .automobile }
 
-    /// Mốc khoảng cách (m) gửi thông báo, từ xa tới gần.
-    var milestones: [Double] { self == .walking ? [100, 50, 20] : [500, 200, 80, 30] }
+    /// Mốc khoảng cách (m) gửi thông báo khi tắt mốc theo tốc độ, từ xa tới gần.
+    /// Tối đa 3 mốc mỗi ngã rẽ.
+    var milestones: [Double] { self == .walking ? [100, 50, 20] : [500, 200, 30] }
 }
 
 struct NavLeg {
@@ -29,6 +30,14 @@ struct NavRoute {
     let coords: [CLLocationCoordinate2D]
     let distance: Double
     let expectedTravelTime: TimeInterval
+    var hasHighways: Bool = false
+    var hasTolls: Bool = false
+    var name: String = ""
+
+    /// Tổng độ dài theo polyline của các đoạn (dùng để tính quãng/thời gian còn lại).
+    var polylineLength: Double {
+        legs.reduce(0) { $0 + Geo.length($1.coords) }
+    }
 }
 
 enum RouterError: LocalizedError {
@@ -38,20 +47,65 @@ enum RouterError: LocalizedError {
 
 /// Lấy tuyến từ Apple MapKit (miễn phí, không cần khoá API). Tách riêng để sau này đổi sang OSRM nếu cần.
 struct MapKitRouter {
-    func route(from: CLLocationCoordinate2D, to destination: MKMapItem, transport: Transport) async throws -> NavRoute {
+    /// Lấy danh sách tuyến (tuyến đầu tiên là gợi ý tốt nhất của MapKit).
+    func routes(
+        from: CLLocationCoordinate2D,
+        to destination: MKMapItem,
+        transport: Transport,
+        avoidHighways: Bool,
+        avoidTolls: Bool,
+        alternateRoutes: Bool
+    ) async throws -> [NavRoute] {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
         request.destination = destination
         request.transportType = transport.mapKit
-        request.requestsAlternateRoutes = false
+        request.requestsAlternateRoutes = alternateRoutes
+        if transport == .walking {
+            request.highwayPreference = .any
+            request.tollPreference = .any
+        } else {
+            // Xe máy luôn tránh cao tốc; ô tô theo tuỳ chọn tránh cao tốc.
+            request.highwayPreference = (transport == .motorbike || avoidHighways) ? .avoid : .any
+            request.tollPreference = avoidTolls ? .avoid : .any
+        }
         let response = try await MKDirections(request: request).calculate()
-        guard let route = response.routes.first else { throw RouterError.noRoute }
-        return Self.build(route)
+        let routes = response.routes.map(Self.build)
+        guard !routes.isEmpty else { throw RouterError.noRoute }
+        return routes
+    }
+
+    /// Lấy một tuyến duy nhất (giữ API cũ).
+    func route(from: CLLocationCoordinate2D, to destination: MKMapItem, transport: Transport) async throws -> NavRoute {
+        let routes = try await routes(
+            from: from,
+            to: destination,
+            transport: transport,
+            avoidHighways: transport == .motorbike,
+            avoidTolls: false,
+            alternateRoutes: false
+        )
+        guard let first = routes.first else { throw RouterError.noRoute }
+        return first
     }
 
     static func build(_ route: MKRoute) -> NavRoute {
         let raw = route.steps.filter { $0.polyline.pointCount >= 2 }
         var legs: [NavLeg] = []
+        if raw.isEmpty {
+            let coords = route.polyline.coordinates
+            if coords.count >= 2 {
+                legs.append(
+                    NavLeg(
+                        instruction: "",
+                        distance: Geo.length(coords),
+                        coords: coords,
+                        endManeuver: .arrive,
+                        endText: "Đến nơi"
+                    )
+                )
+            }
+        }
         for (i, step) in raw.enumerated() {
             let coords = step.polyline.coordinates
             let dist = Geo.length(coords)
@@ -75,7 +129,10 @@ struct MapKitRouter {
             legs: legs,
             coords: legs.flatMap { $0.coords },
             distance: route.distance,
-            expectedTravelTime: route.expectedTravelTime
+            expectedTravelTime: route.expectedTravelTime,
+            hasHighways: route.hasHighways,
+            hasTolls: route.hasTolls,
+            name: route.name
         )
     }
 }

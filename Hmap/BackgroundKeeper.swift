@@ -1,8 +1,12 @@
+import Foundation
 import AVFoundation
 
 /// Giữ app chạy khi tắt màn hình bằng âm thanh im lặng lặp vô hạn.
+/// Tương thích với SpeechAnnouncer: cùng category `.playback` + `.mixWithOthers`.
 final class BackgroundKeeper {
     private var player: AVAudioPlayer?
+
+    var isRunning: Bool { player?.isPlaying == true }
 
     func start() {
         guard player?.isPlaying != true else { return }
@@ -10,12 +14,14 @@ final class BackgroundKeeper {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
-            let p = try AVAudioPlayer(data: Self.silentWAV())
-            p.numberOfLoops = -1
-            p.volume = 0.01
-            p.prepareToPlay()
-            p.play()
-            player = p
+            if player == nil {
+                let p = try AVAudioPlayer(data: Self.silentWAV())
+                p.numberOfLoops = -1
+                p.volume = 0.01
+                p.prepareToPlay()
+                player = p
+            }
+            player?.play()
         } catch {
             print("BackgroundKeeper: \(error)")
         }

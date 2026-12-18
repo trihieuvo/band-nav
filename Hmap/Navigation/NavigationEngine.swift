@@ -1,285 +1,907 @@
 import Foundation
 import CoreLocation
 import MapKit
+import Combine
 
+/// Lõi dẫn đường. API công khai cho UI:
+/// - Trạng thái: `state` (`idle → routing → preview → navigating → arrived`), `errorMessage`, `warningMessage`.
+/// - Tìm đích: `query`, `results`, `destination`, `selectCoordinate(_:)`, `select(_:)`, `selectPlace(_:)`, `search()`.
+/// - Xem trước tuyến: `previewRoutes`, `selectedRouteIndex`, `selectedPreviewRoute`, `hasHighways`,
+///   `selectPreviewRoute(_:)`, `startNavigation()`.
+/// - Bắt đầu/dừng/tiếp tục: `start(simulate:)`, `stop(silent:)`, `resumableTrip`,
+///   `refreshResumableTrip()`, `resumeResumableTrip(simulate:)`, `discardResumableTrip()`.
+/// - Đang đi: `glyph`, `distanceText`, `instruction`, `thenInstruction` ("Sau đó: ← …"),
+///   `remainingDistance`, `remainingTime`, `eta` và các chuỗi định dạng sẵn
+///   `remainingDistanceText`, `remainingTimeText`, `etaText`.
+/// - Bản đồ: `routeCoords`, `userCoord`, `accuracy`, `preciseLocation`, `simulating`, `simSpeed`.
+///
+/// Lưu ý thay đổi so với bản cũ: `start(simulate:)` nay đưa vào `.preview`; UI cần gọi
+/// `selectPreviewRoute(_:)` (nếu muốn) rồi `startNavigation()` để vào `.navigating`.
 @MainActor
 final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDelegate {
-    enum State { case idle, routing, navigating, arrived }
+    enum State: Equatable { case idle, routing, preview, navigating, arrived }
 
-    // Tìm kiếm và lựa chọn
+    // MARK: - Tìm kiếm và lựa chọn
+
     @Published var query = ""
     @Published var results: [MKMapItem] = []
-    @Published var destination: MKMapItem?
-    @Published var transport: Transport = .motorbike
+    @Published private(set) var destination: MKMapItem?
+    @Published private(set) var selectedPlace: SavedPlace?
+    @Published var transport: Transport = .motorbike {
+        didSet {
+            guard oldValue != transport else { return }
+            guard state == .idle || state == .arrived else {
+                transport = oldValue
+                add("Không đổi phương tiện khi đang dẫn đường")
+                return
+            }
+            if state == .arrived { stop(silent: true) }
+        }
+    }
     @Published var simSpeed: Double = 15
 
-    // Trạng thái dẫn đường
-    @Published var state: State = .idle
+    // MARK: - Trạng thái dẫn đường
+
+    @Published private(set) var state: State = .idle
     @Published var glyph = "–"
     @Published var distanceText = ""
     @Published var instruction = ""
+    /// Dòng "Sau đó: ← …" khi lần rẽ kế tiếp cách ngã rẽ hiện tại dưới 150 m.
+    @Published var thenInstruction = ""
     @Published var summary = ""
-    @Published var log: [String] = []
+    @Published var errorMessage: String?
+    @Published var warningMessage: String?
     @Published var routeCoords: [CLLocationCoordinate2D] = []
+    /// Danh sách tuyến để xem trước và chọn.
+    @Published private(set) var previewRoutes: [NavRoute] = []
+    @Published private(set) var selectedRouteIndex = 0
+    /// Tuyến đang chọn/đang đi có đoạn cao tốc hay không.
+    @Published private(set) var hasHighways = false
+    @Published var remainingDistance: Double = 0
+    @Published var remainingTime: TimeInterval = 0
+    @Published var eta: Date?
+    @Published var log: [String] = []
     @Published var userCoord: CLLocationCoordinate2D?
     @Published var accuracy: Double?
     @Published var preciseLocation = true
     @Published var simulating = false
-    private let keeper = BackgroundKeeper()
+    /// Chuyến dở còn hiệu lực (< 6 giờ) để hỏi người dùng có tiếp tục không.
+    @Published private(set) var resumableTrip: PendingTrip?
 
-    weak var tester: NotificationTester?
+    let keeper = BackgroundKeeper()
 
-    private let manager = CLLocationManager()
-    private let router = MapKitRouter()
-    private var lastLocation: CLLocation?
-    private var pendingStart = false
-    private var simulate = false
-    private var route: NavRoute?
-    private var legIndex = 0
-    private var sent: Set<Double> = []
-    private var lastSend = Date.distantPast
-    private var offRouteCount = 0
-    private var lastReroute = Date.distantPast
-    private var simTask: Task<Void, Never>?
-
-    private let minInterval: TimeInterval = 5
-    private let arrivalRadius = 25.0
-
-    override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 5
-        manager.pausesLocationUpdatesAutomatically = false
-    }
-
-    // MARK: - Tìm điểm đến
-
-    func prepare() {
-        manager.requestWhenInUseAuthorization()
-        manager.requestLocation()
-    }
-
-    func search() {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = text
-        if let l = lastLocation {
-            request.region = MKCoordinateRegion(center: l.coordinate, latitudinalMeters: 30_000, longitudinalMeters: 30_000)
-        }
-        Task {
-            do {
-                let response = try await MKLocalSearch(request: request).start()
-                results = response.mapItems
-                add("Tìm \"\(text)\": \(results.count) kết quả")
-            } catch {
-                add("Tìm lỗi: \(error.localizedDescription)")
+    weak var tester: NotificationTester? {
+        didSet {
+            tester?.onPermissionDenied = { [weak self] in
+                guard let self else { return }
+                self.errorMessage = NavigationCore.notificationPermissionMessage
+                self.add(NavigationCore.notificationPermissionMessage)
             }
         }
     }
 
-    func selectCoordinate(_ c: CLLocationCoordinate2D) {
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: c))
-        item.name = "Điểm đã chọn"
+    private let manager = CLLocationManager()
+    private let router = MapKitRouter()
+    private var lastLocation: CLLocation?
+    private var lastMovementLocation: CLLocation?
+    private var currentSpeed = 0.0
+    private var currentCourse: Double?
+    private var pendingStart = false
+    private var simulate = false
+    private var route: NavRoute?
+    private var legIndex = 0
+    private var milestoneState = MilestoneState()
+    private var lastSend = Date.distantPast
+    private var offRouteCount = 0
+    private var lastReroute = Date.distantPast
+    private var isRerouting = false
+    private var lastLocationErrorMessage: String?
+    private var routingTask: Task<Void, Never>?
+    private var routingTimeoutTask: Task<Void, Never>?
+    private var simTask: Task<Void, Never>?
+    private var etaTask: Task<Void, Never>?
+    private var routingGeneration = 0
+
+    private let minInterval = NavigationCore.minInterval
+    private let arrivalRadius = NavigationCore.routeArrivalRadius
+
+    override init() {
+        super.init()
+        AppSettings.registerDefaults()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = 5
+        manager.pausesLocationUpdatesAutomatically = false
+        refreshResumableTrip()
+    }
+
+    // MARK: - Thuộc tính tiện cho UI
+
+    var remainingDistanceText: String { Geo.format(remainingDistance) }
+    var remainingTimeText: String { RouteFormatter.formatDuration(remainingTime) }
+    var etaText: String { eta.map(RouteFormatter.formatTime) ?? "--:--" }
+    var selectedPreviewRoute: NavRoute? {
+        guard previewRoutes.indices.contains(selectedRouteIndex) else { return nil }
+        return previewRoutes[selectedRouteIndex]
+    }
+    var isNavigating: Bool { state == .navigating }
+    /// Tên gọi tương đương `resumableTrip` cho UI.
+    var pendingTrip: PendingTrip? { resumableTrip }
+
+    // MARK: - Chuẩn bị, tìm kiếm
+
+    func prepare() {
+        if state == .idle { refreshResumableTrip() }
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.requestLocation()
+        case .denied, .restricted:
+            let message = NavigationCore.locationPermissionMessage(for: manager.authorizationStatus)
+            errorMessage = message
+        @unknown default:
+            break
+        }
+    }
+
+    func search() {
+        guard state != .navigating else {
+            add("Không tìm kiếm khi đang dẫn đường")
+            return
+        }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            results = []
+            return
+        }
+        errorMessage = nil
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = text
+        if let c = lastLocation?.coordinate ?? userCoord {
+            request.region = MKCoordinateRegion(center: c, latitudinalMeters: 30_000, longitudinalMeters: 30_000)
+        }
+        Task { [weak self] in
+            do {
+                let response = try await MKLocalSearch(request: request).start()
+                guard let self, self.state != .navigating else { return }
+                self.results = response.mapItems
+                if response.mapItems.isEmpty {
+                    self.errorMessage = "Không tìm thấy địa điểm phù hợp."
+                } else {
+                    self.errorMessage = nil
+                }
+                self.add("Tìm \"\(text)\": \(self.results.count) kết quả")
+            } catch {
+                guard let self else { return }
+                let message = "Tìm kiếm lỗi: \(NavigationCore.routeErrorMessage(error))"
+                self.errorMessage = message
+                self.add(message)
+            }
+        }
+    }
+
+    /// Chọn một địa điểm đã lưu (Nhà / Cơ quan / gần đây).
+    func selectPlace(_ place: SavedPlace) {
+        guard prepareForNewDestination() else { return }
+        selectedPlace = place
+        destination = place.mapItem
+        destination?.name = place.name
+        results = []
+        errorMessage = nil
+        add("Chọn đích: \(place.name)")
+    }
+
+    /// Chọn địa điểm từ kết quả tìm kiếm cổ điển.
+    func select(_ place: SavedPlace) {
+        selectPlace(place)
+    }
+
+    func select(_ item: MKMapItem) {
+        guard prepareForNewDestination() else { return }
+        selectedPlace = nil
         destination = item
         results = []
+        errorMessage = nil
+        add("Chọn đích: \(item.name ?? "không tên")")
+    }
+
+    func selectCoordinate(_ c: CLLocationCoordinate2D) {
+        guard prepareForNewDestination() else { return }
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: c))
+        item.name = "Điểm đã chọn"
+        selectedPlace = nil
+        destination = item
+        results = []
+        errorMessage = nil
         add("Chọn đích trên bản đồ")
         let loc = CLLocation(latitude: c.latitude, longitude: c.longitude)
         CLGeocoder().reverseGeocodeLocation(loc) { [weak self] marks, _ in
             guard let m = marks?.first else { return }
             let name = [m.name, m.thoroughfare, m.subLocality].compactMap { $0 }.first ?? "Điểm đã chọn"
             Task { @MainActor in
-                guard let self, self.destination?.placemark.coordinate.latitude == c.latitude else { return }
-                self.destination?.name = name
+                guard let self, self.state == .idle || self.state == .arrived, let dest = self.destination else { return }
+                let coord = dest.placemark.coordinate
+                guard coord.latitude == c.latitude && coord.longitude == c.longitude else { return }
+                dest.name = name
                 self.objectWillChange.send()
             }
         }
     }
 
-    func select(_ item: MKMapItem) {
-        destination = item
-        results = []
-        add("Chọn đích: \(item.name ?? "không tên")")
+    private func prepareForNewDestination() -> Bool {
+        guard state != .navigating else {
+            add("Không thể đổi đích khi đang dẫn đường")
+            return false
+        }
+        if state != .idle { stop(silent: true) }
+        if resumableTrip != nil { discardResumableTrip() }
+        return true
     }
 
-    // MARK: - Bắt đầu / dừng
+    // MARK: - Chuyến dở
 
+    /// Đọc lại chuyến dở từ `PlaceStore` (nil nếu quá 6 giờ).
+    @discardableResult
+    func refreshResumableTrip() -> PendingTrip? {
+        let trip = PlaceStore.shared.pendingTrip(now: Date())
+        resumableTrip = trip
+        return trip
+    }
+
+    /// Tiếp tục chuyến dở: nạp đích + phương tiện rồi bắt đầu tính tuyến.
+    func resumeResumableTrip(simulate: Bool = false) {
+        guard state == .idle || state == .arrived else { return }
+        guard let trip = PlaceStore.shared.pendingTrip(now: Date()) else {
+            resumableTrip = nil
+            return
+        }
+        if state == .arrived { stop(silent: true) }
+        resumableTrip = nil
+        selectedPlace = trip.place
+        destination = trip.place.mapItem
+        destination?.name = trip.place.name
+        transport = Transport(rawValue: trip.transport) ?? .motorbike
+        results = []
+        errorMessage = nil
+        add("Tiếp tục chuyến đi đến \(trip.place.name)")
+        start(simulate: simulate)
+    }
+
+    func discardResumableTrip() {
+        PlaceStore.shared.clearPendingTrip()
+        resumableTrip = nil
+    }
+
+    /// Alias cho UI: đọc lại chuyến dở.
+    @discardableResult
+    func refreshPendingTrip() -> PendingTrip? {
+        refreshResumableTrip()
+    }
+
+    /// Alias cho UI: tiếp tục chuyến dở.
+    func resumePendingTrip(simulate: Bool = false) {
+        resumeResumableTrip(simulate: simulate)
+    }
+
+    /// Alias cho UI: bỏ chuyến dở.
+    func discardPendingTrip() {
+        discardResumableTrip()
+    }
+
+    // MARK: - Bắt đầu / xem trước / dừng
+
+    /// Bắt đầu tính tuyến tới đích hiện tại. Thành công sẽ vào `.preview`.
     func start(simulate: Bool) {
-        guard destination != nil else { add("Chưa chọn đích"); return }
-        guard state != .routing else { return }
-        stop(silent: true)
+        guard destination != nil else {
+            errorMessage = "Chưa chọn đích đến."
+            add("Chưa chọn đích")
+            return
+        }
+        guard state == .idle || state == .arrived else { return }
+        if state == .arrived { stop(silent: true) }
+        resetForNewTrip()
         self.simulate = simulate
         simulating = simulate
         state = .routing
         summary = "Đang tính tuyến…"
         pendingStart = true
-        manager.requestWhenInUseAuthorization()
+        errorMessage = nil
+        warningMessage = nil
+        lastLocationErrorMessage = nil
+        if tester?.permissionDenied == true {
+            errorMessage = NavigationCore.notificationPermissionMessage
+            add(NavigationCore.notificationPermissionMessage)
+        }
+        startRoutingTimeout()
+        let status = manager.authorizationStatus
+        if simulate,
+           let l = lastLocation,
+           l.horizontalAccuracy >= 0,
+           Date().timeIntervalSince(l.timestamp) < 60 {
+            pendingStart = false
+            cancelRoutingTimeout()
+            startRoutingRequest(from: l.coordinate, isReroute: false)
+            return
+        }
+        switch status {
+        case .denied, .restricted:
+            fail(NavigationCore.locationPermissionMessage(for: status))
+            return
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        default:
+            break
+        }
+        if simulate {
+            manager.allowsBackgroundLocationUpdates = false
+        }
         manager.startUpdatingLocation()
-        if let l = lastLocation, Date().timeIntervalSince(l.timestamp) < 20 {
+        if let l = lastLocation, l.horizontalAccuracy >= 0, Date().timeIntervalSince(l.timestamp) < 20 {
             handle(l)
         }
     }
 
+    /// Chọn một tuyến trong danh sách xem trước.
+    func selectPreviewRoute(_ index: Int) {
+        guard state == .preview, previewRoutes.indices.contains(index) else { return }
+        selectedRouteIndex = index
+        applyRoute(previewRoutes[index])
+        add("Chọn tuyến \(index + 1)/\(previewRoutes.count)")
+    }
+
+    /// Alias ngắn gọn của `selectPreviewRoute(_:)`.
+    func selectRoute(_ index: Int) {
+        selectPreviewRoute(index)
+    }
+
+    /// Xác nhận tuyến đang chọn và bắt đầu dẫn đường.
+    func startNavigation() {
+        guard state == .preview, let r = route, let dest = destination else { return }
+        pendingStart = false
+        errorMessage = nil
+        legIndex = 0
+        milestoneState = MilestoneState(legIndex: 0)
+        offRouteCount = 0
+        isRerouting = false
+        lastSend = .distantPast
+        applyRoute(r)
+        state = .navigating
+        savePendingTrip(destination: dest)
+        if simulate {
+            manager.stopUpdatingLocation()
+            manager.allowsBackgroundLocationUpdates = false
+            keeper.stop()
+            simulating = true
+            startEtaTimer()
+            startSimulation(route: r)
+        } else {
+            simulating = false
+            keeper.start()
+            manager.allowsBackgroundLocationUpdates = true
+            manager.startUpdatingLocation()
+            startEtaTimer()
+        }
+        add("Bắt đầu dẫn đường: \(summary)")
+        let body = RouteFormatter.notificationBody(
+            instruction: r.legs.first?.endText ?? "",
+            then: thenInstruction
+        )
+        let safeBody = body.isEmpty
+            ? RouteFormatter.notificationSummary(distance: r.distance, expectedTravelTime: r.expectedTravelTime, hasHighways: r.hasHighways)
+            : body
+        notifyNavigation(title: "↑ Xuất phát", body: safeBody, spoken: "Bắt đầu dẫn đường.", force: true)
+        if !simulate, state == .navigating, let l = lastLocation, Date().timeIntervalSince(l.timestamp) < 10 {
+            handle(l)
+        }
+    }
+
+    /// Dừng dẫn đường và dọn tài nguyên. `silent` để không ghi log "Đã dừng".
     func stop(silent: Bool = false) {
+        let wasActive = state != .idle
+        let hadTrip = state == .routing || state == .preview || state == .navigating || state == .arrived
+        routingGeneration += 1
+        routingTask?.cancel()
+        routingTask = nil
+        routingTimeoutTask?.cancel()
+        routingTimeoutTask = nil
         simTask?.cancel()
         simTask = nil
-        pendingStart = false
+        etaTask?.cancel()
+        etaTask = nil
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
-        route = nil
-        routeCoords = []
+        SpeechAnnouncer.shared.stop()
         keeper.stop()
+        if hadTrip {
+            PlaceStore.shared.clearPendingTrip()
+            resumableTrip = nil
+            tester?.clearNavigationNotifications()
+        }
+        pendingStart = false
+        simulate = false
         simulating = false
-        if state != .idle, !silent { add("Đã dừng dẫn đường") }
+        route = nil
+        previewRoutes = []
+        selectedRouteIndex = 0
+        routeCoords = []
+        hasHighways = false
+        warningMessage = nil
+        errorMessage = nil
+        lastLocationErrorMessage = nil
+        legIndex = 0
+        milestoneState = MilestoneState()
+        lastSend = Date.distantPast
+        offRouteCount = 0
+        isRerouting = false
+        lastMovementLocation = nil
+        currentSpeed = 0
+        currentCourse = nil
+        if wasActive && !silent { add("Đã dừng dẫn đường") }
         state = .idle
         glyph = "–"
         distanceText = ""
         instruction = ""
+        thenInstruction = ""
+        remainingDistance = 0
+        remainingTime = 0
+        eta = nil
+        summary = ""
     }
 
-    private func beginRouting(from coordinate: CLLocationCoordinate2D, isReroute: Bool = false) async {
-        guard let destination else { return }
-        do {
-            let r = try await router.route(from: coordinate, to: destination, transport: transport)
-            guard !r.legs.isEmpty else { throw RouterError.noRoute }
-            route = r
-            routeCoords = r.coords
-            keeper.start()
-            legIndex = 0
-            sent = []
-            offRouteCount = 0
-            state = .navigating
-            let minutes = Int((r.expectedTravelTime / 60).rounded())
-            summary = "\(Geo.format(r.distance)) · khoảng \(minutes) phút · \(r.legs.count) đoạn"
-            add(isReroute ? "Đã tính lại tuyến: \(summary)" : "Tuyến: \(summary)")
-            if !simulate { manager.allowsBackgroundLocationUpdates = true }
-            if isReroute {
-                notify(glyph: "○", title: "Tính lại tuyến", body: r.legs[0].endText)
-            } else {
-                notify(glyph: "↑", title: "Xuất phát", body: "\(summary)")
-            }
-            if simulate {
-                manager.stopUpdatingLocation()
-                startSimulation()
-            }
-        } catch {
-            add("Tính tuyến lỗi: \(error.localizedDescription)")
-            state = .idle
-            summary = "Lỗi tính tuyến"
+    // MARK: - Tính tuyến
+
+    private func startRoutingRequest(from coordinate: CLLocationCoordinate2D, isReroute: Bool) {
+        guard let dest = destination else {
+            if !isReroute { fail("Chưa chọn đích đến.") }
+            return
         }
+        routingGeneration += 1
+        let generation = routingGeneration
+        routingTask?.cancel()
+        let transport = self.transport
+        let avoidHighways = AppSettings.avoidHighways
+        let avoidTolls = AppSettings.avoidTolls
+        let router = self.router
+        routingTask = Task { [weak self] in
+            do {
+                let routes = try await router.routes(
+                    from: coordinate,
+                    to: dest,
+                    transport: transport,
+                    avoidHighways: avoidHighways,
+                    avoidTolls: avoidTolls,
+                    alternateRoutes: true
+                )
+                guard !Task.isCancelled else { return }
+                guard let self, self.routingGeneration == generation else { return }
+                self.handleRoutes(routes, from: coordinate, isReroute: isReroute)
+            } catch {
+                guard !Task.isCancelled else { return }
+                guard let self, self.routingGeneration == generation else { return }
+                self.handleRoutingError(error, isReroute: isReroute)
+            }
+        }
+    }
+
+    private func startRoutingTimeout() {
+        routingTimeoutTask?.cancel()
+        let generation = routingGeneration
+        routingTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.routingGeneration == generation, self.state == .routing, self.pendingStart else { return }
+            self.fail("Không lấy được vị trí để tính tuyến. Kiểm tra quyền vị trí và GPS rồi thử lại.")
+        }
+    }
+
+    private func cancelRoutingTimeout() {
+        routingTimeoutTask?.cancel()
+        routingTimeoutTask = nil
+    }
+
+    private func handleRoutes(_ raw: [NavRoute], from coordinate: CLLocationCoordinate2D, isReroute: Bool) {
+        let routes = raw.filter { !$0.legs.isEmpty }
+        if isReroute {
+            isRerouting = false
+            guard state == .navigating else { return }
+            guard let first = routes.first else {
+                handleRoutingError(RouterError.noRoute, isReroute: true)
+                return
+            }
+            previewRoutes = routes
+            selectedRouteIndex = 0
+            applyRoute(first)
+            offRouteCount = 0
+            lastReroute = Date()
+            errorMessage = nil
+            lastLocationErrorMessage = nil
+            add("Đã tính lại tuyến: \(summary)")
+            let body = RouteFormatter.notificationBody(
+                instruction: first.legs.first?.endText ?? "",
+                then: thenInstruction
+            )
+            let safeBody = body.isEmpty
+                ? RouteFormatter.notificationSummary(distance: first.distance, expectedTravelTime: first.expectedTravelTime, hasHighways: first.hasHighways)
+                : body
+            notifyNavigation(title: "○ Tính lại tuyến", body: safeBody, spoken: "Đã tính lại tuyến.", force: true)
+            if simulate {
+                startSimulation(route: first)
+            }
+            return
+        }
+        guard state == .routing else { return }
+        pendingStart = false
+        cancelRoutingTimeout()
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        guard let first = routes.first else {
+            handleRoutingError(RouterError.noRoute, isReroute: false)
+            return
+        }
+        previewRoutes = routes
+        selectedRouteIndex = 0
+        state = .preview
+        applyRoute(first)
+        add("Tuyến: \(summary)")
+        _ = coordinate
+    }
+
+    private func handleRoutingError(_ error: Error, isReroute: Bool) {
+        let message = NavigationCore.routeErrorMessage(error)
+        if isReroute {
+            isRerouting = false
+            guard state == .navigating else { return }
+            errorMessage = message
+            add("\(message) — giữ chuyến và sẽ thử lại sau")
+            return
+        }
+        fail(message)
+    }
+
+    private func applyRoute(_ r: NavRoute) {
+        route = r
+        routeCoords = r.coords
+        hasHighways = r.hasHighways
+        warningMessage = r.hasHighways ? "Tuyến đường có đoạn cao tốc." : nil
+        summary = RouteFormatter.summary(
+            distance: r.distance,
+            expectedTravelTime: r.expectedTravelTime,
+            legs: r.legs.count,
+            hasHighways: r.hasHighways
+        )
+        legIndex = 0
+        milestoneState = MilestoneState(legIndex: 0)
+        let total = r.polylineLength > 0 ? r.polylineLength : r.distance
+        remainingDistance = total
+        remainingTime = r.expectedTravelTime
+        eta = Date().addingTimeInterval(r.expectedTravelTime)
+        if let first = r.legs.first {
+            glyph = first.endManeuver.glyph
+            distanceText = Geo.format(first.distance)
+            instruction = first.endText
+            thenInstruction = computeThenInstruction(for: r, legIndex: 0)
+        } else {
+            glyph = "–"
+            distanceText = ""
+            instruction = ""
+            thenInstruction = ""
+        }
+    }
+
+    private func computeThenInstruction(for route: NavRoute, legIndex: Int) -> String {
+        let next = legIndex + 1
+        guard next < route.legs.count else { return "" }
+        let nextLeg = route.legs[next]
+        return NavigationCore.thenInstruction(
+            distanceBetween: nextLeg.distance,
+            nextManeuver: nextLeg.endManeuver,
+            nextText: nextLeg.endText
+        )
+    }
+
+    private func fail(_ message: String) {
+        routingGeneration += 1
+        routingTask?.cancel()
+        routingTask = nil
+        routingTimeoutTask?.cancel()
+        routingTimeoutTask = nil
+        simTask?.cancel()
+        simTask = nil
+        etaTask?.cancel()
+        etaTask = nil
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        SpeechAnnouncer.shared.stop()
+        keeper.stop()
+        pendingStart = false
+        simulate = false
+        simulating = false
+        route = nil
+        previewRoutes = []
+        selectedRouteIndex = 0
+        routeCoords = []
+        hasHighways = false
+        warningMessage = nil
+        legIndex = 0
+        milestoneState = MilestoneState()
+        lastSend = Date.distantPast
+        offRouteCount = 0
+        isRerouting = false
+        lastMovementLocation = nil
+        currentSpeed = 0
+        currentCourse = nil
+        state = .idle
+        glyph = "–"
+        distanceText = ""
+        instruction = ""
+        thenInstruction = ""
+        remainingDistance = 0
+        remainingTime = 0
+        eta = nil
+        summary = message
+        errorMessage = message
+        add(message)
+    }
+
+    private func resetForNewTrip() {
+        routingGeneration += 1
+        routingTask?.cancel()
+        routingTask = nil
+        routingTimeoutTask?.cancel()
+        routingTimeoutTask = nil
+        simTask?.cancel()
+        simTask = nil
+        etaTask?.cancel()
+        etaTask = nil
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        SpeechAnnouncer.shared.stop()
+        keeper.stop()
+        pendingStart = false
+        simulate = false
+        simulating = false
+        route = nil
+        previewRoutes = []
+        selectedRouteIndex = 0
+        routeCoords = []
+        hasHighways = false
+        warningMessage = nil
+        legIndex = 0
+        milestoneState = MilestoneState()
+        lastSend = Date.distantPast
+        offRouteCount = 0
+        lastReroute = Date.distantPast
+        isRerouting = false
+        lastMovementLocation = nil
+        currentSpeed = 0
+        currentCourse = nil
+        remainingDistance = 0
+        remainingTime = 0
+        eta = nil
+        glyph = "–"
+        distanceText = ""
+        instruction = ""
+        thenInstruction = ""
+        summary = ""
     }
 
     // MARK: - Xử lý vị trí
 
     private func handle(_ location: CLLocation) {
+        let hAccuracy = location.horizontalAccuracy
+        if hAccuracy < 0 { return }
+        if state == .navigating && !simulate && !NavigationCore.isAcceptableAccuracy(hAccuracy) {
+            return
+        }
         lastLocation = location
         if !(simulate && state == .navigating) {
             userCoord = location.coordinate
-            accuracy = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil
+            accuracy = hAccuracy
         }
         if pendingStart {
             pendingStart = false
-            Task { await beginRouting(from: location.coordinate) }
+            cancelRoutingTimeout()
+            lastMovementLocation = location
+            startRoutingRequest(from: location.coordinate, isReroute: false)
             return
         }
-        guard !simulate else { return }
-        process(location.coordinate)
-    }
-
-    private func process(_ coordinate: CLLocationCoordinate2D) {
-        guard state == .navigating, let route else { return }
-        let last = route.legs.count - 1
-
-        // Chọn đoạn hiện tại: chỉ đi tới, ưu tiên đoạn có chỉ số nhỏ nếu chênh lệch không đáng kể.
-        var best = legIndex
-        var bestOff = Double.infinity
-        var bestRemaining = 0.0
-        for j in legIndex...min(legIndex + 2, last) {
-            let p = Geo.project(coordinate, on: route.legs[j].coords)
-            if bestOff == .infinity || p.off < bestOff - 3 {
-                best = j; bestOff = p.off; bestRemaining = p.remaining
+        guard state == .navigating, !simulate else { return }
+        var speed = location.speed
+        if !(speed >= 0) {
+            if let prev = lastMovementLocation {
+                let dt = location.timestamp.timeIntervalSince(prev.timestamp)
+                if dt > 0.2 && dt < 10 {
+                    speed = prev.distance(from: location) / dt
+                } else {
+                    speed = currentSpeed
+                }
+            } else {
+                speed = currentSpeed
             }
         }
-        if best != legIndex {
-            legIndex = best
-            sent = []
-            announceLongStraight()
+        if speed.isFinite && speed >= 0 {
+            currentSpeed = speed
         }
+        let course = (location.course >= 0 && location.course <= 360) ? location.course : nil
+        currentCourse = course
+        lastMovementLocation = location
+        if let message = lastLocationErrorMessage, errorMessage == message {
+            errorMessage = nil
+            lastLocationErrorMessage = nil
+        }
+        process(location.coordinate, speed: currentSpeed, course: course)
+    }
 
-        // Lệch tuyến
-        if bestOff > 60 {
+    private func process(_ coordinate: CLLocationCoordinate2D, speed: Double? = nil, course: Double? = nil) {
+        guard state == .navigating, let route else { return }
+        let effectiveSpeed = max(0, speed ?? currentSpeed)
+        currentSpeed = effectiveSpeed
+        let legsCoords = route.legs.map(\.coords)
+        let current = max(0, min(legIndex, max(route.legs.count - 1, 0)))
+        guard let match = NavigationCore.selectLeg(
+            coordinate: coordinate,
+            course: course ?? currentCourse,
+            speed: effectiveSpeed,
+            legs: legsCoords,
+            currentIndex: current
+        ) else { return }
+        if match.index != legIndex {
+            legIndex = match.index
+            milestoneState = MilestoneState(legIndex: legIndex)
+        }
+        let leg = route.legs[legIndex]
+        let last = route.legs.count - 1
+        let remainingInLeg = max(0, match.remaining)
+        let suffixDistance: Double
+        if legIndex + 1 < route.legs.count {
+            suffixDistance = route.legs[(legIndex + 1)...].reduce(0.0) { $0 + Geo.length($1.coords) }
+        } else {
+            suffixDistance = 0
+        }
+        let totalLength = max(route.polylineLength, 1)
+        remainingDistance = max(0, remainingInLeg + suffixDistance)
+        remainingTime = NavigationCore.remainingTime(
+            expected: route.expectedTravelTime,
+            totalDistance: totalLength,
+            remaining: remainingDistance
+        )
+        eta = Date().addingTimeInterval(remainingTime)
+        glyph = leg.endManeuver.glyph
+        distanceText = Geo.format(remainingInLeg)
+        instruction = leg.endText
+        thenInstruction = computeThenInstruction(for: route, legIndex: legIndex)
+
+        if match.off > NavigationCore.rerouteOffThreshold {
             offRouteCount += 1
-            if offRouteCount >= 3, Date().timeIntervalSince(lastReroute) > 20 {
+            if offRouteCount >= 3,
+               Date().timeIntervalSince(lastReroute) > NavigationCore.rerouteRetryInterval,
+               !isRerouting {
                 lastReroute = Date()
-                add("Lệch tuyến \(Int(bestOff)) m, tính lại")
-                let from = coordinate
-                Task { await beginRouting(from: from, isReroute: true) }
+                isRerouting = true
+                add("Lệch tuyến \(Int(match.off.rounded())) m, tính lại")
+                startRoutingRequest(from: coordinate, isReroute: true)
                 return
             }
         } else {
             offRouteCount = 0
         }
 
-        let leg = route.legs[legIndex]
-        glyph = leg.endManeuver.glyph
-        distanceText = Geo.format(bestRemaining)
-        instruction = leg.endText
-
-        // Đến nơi
-        if legIndex == last, bestRemaining <= arrivalRadius {
-            notify(glyph: "★", title: "Đã đến nơi", body: destination?.name ?? "", force: true)
-            state = .arrived
-            simTask?.cancel()
-            manager.stopUpdatingLocation()
-            manager.allowsBackgroundLocationUpdates = false
-            add("Đã đến nơi")
+        if legIndex == last, remainingInLeg <= arrivalRadius, match.off <= 60 {
+            arrive()
             return
         }
 
-        // Mốc khoảng cách: chọn mốc gần nhất đã tới, đánh dấu mọi mốc xa hơn là đã gửi.
-        let due = transport.milestones.filter { bestRemaining <= $0 && !sent.contains($0) }
-        if let nearest = due.min() {
-            let label = leg.endManeuver == .uTurn ? "Quay đầu " : ""
-            let title = "\(leg.endManeuver.glyph) \(label)\(Geo.format(bestRemaining))"
-            if notify(glyph: nil, title: title, body: leg.endText) {
-                due.forEach { sent.insert($0) }
+        let decision = NavigationCore.nextMilestone(
+            state: milestoneState,
+            legIndex: legIndex,
+            remaining: remainingInLeg,
+            transport: transport,
+            speed: effectiveSpeed,
+            speedBased: AppSettings.speedBasedMilestones
+        )
+        if let decision {
+            let title = RouteFormatter.turnTitle(maneuver: leg.endManeuver, distance: remainingInLeg)
+            let body = RouteFormatter.notificationBody(instruction: leg.endText, then: thenInstruction)
+            let spoken = RouteFormatter.speechText(maneuver: leg.endManeuver, distance: remainingInLeg, instruction: leg.endText)
+            if notifyNavigation(title: title, body: body, spoken: spoken, force: false, isFinalMilestone: decision.isFinal) {
+                NavigationCore.markMilestone(decision, state: &milestoneState, legIndex: legIndex)
             }
         }
     }
 
-    private func announceLongStraight() {
-        guard let route, legIndex < route.legs.count else { return }
-        let leg = route.legs[legIndex]
-        guard leg.distance > 1500 else { return }
-        notify(glyph: nil, title: "↑ Thẳng \(Geo.format(leg.distance))", body: leg.endText)
+    private func arrive() {
+        etaTask?.cancel()
+        etaTask = nil
+        simTask?.cancel()
+        simTask = nil
+        routingGeneration += 1
+        routingTask?.cancel()
+        routingTask = nil
+        routingTimeoutTask?.cancel()
+        routingTimeoutTask = nil
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        SpeechAnnouncer.shared.stop()
+        keeper.stop()
+        state = .arrived
+        remainingDistance = 0
+        remainingTime = 0
+        eta = Date()
+        glyph = Maneuver.arrive.glyph
+        distanceText = ""
+        instruction = Maneuver.arrive.fallbackText
+        thenInstruction = ""
+        PlaceStore.shared.clearPendingTrip()
+        resumableTrip = nil
+        add("Đã đến nơi")
+        let name = destination?.name ?? ""
+        if let tester {
+            tester.clearNavigationNotifications { [weak self] in
+                guard let self, self.state == .arrived else { return }
+                self.notifyNavigation(
+                    title: "★ Đã đến nơi",
+                    body: name,
+                    spoken: "Đã đến nơi.",
+                    force: true
+                )
+            }
+        } else {
+            notifyNavigation(
+                title: "★ Đã đến nơi",
+                body: name,
+                spoken: "Đã đến nơi.",
+                force: true
+            )
+        }
     }
 
-    // MARK: - Thông báo
+    // MARK: - Thông báo / giọng nói
 
-    /// Gửi thông báo, tôn trọng khoảng chờ tối thiểu. Trả về true nếu đã gửi.
+    /// Gửi thông báo (và đọc nếu bật giọng nói). Trả về true nếu đã gửi/đến hạn.
     @discardableResult
-    private func notify(glyph: String?, title: String, body: String, force: Bool = false) -> Bool {
-        if !force, Date().timeIntervalSince(lastSend) < minInterval { return false }
+    private func notifyNavigation(
+        title: String,
+        body: String,
+        spoken: String? = nil,
+        force: Bool = false,
+        isFinalMilestone: Bool = false
+    ) -> Bool {
+        if tester?.permissionDenied == true {
+            errorMessage = NavigationCore.notificationPermissionMessage
+        }
+        if !force && !isFinalMilestone {
+            if Date().timeIntervalSince(lastSend) < minInterval { return false }
+        }
         lastSend = Date()
-        let full = glyph.map { "\($0) \(title)" } ?? title
-        tester?.send(title: full, body: body, identifier: UUID().uuidString)
-        add("Gửi: \(full) | \(body)")
+        if AppSettings.bandEnabled {
+            tester?.send(
+                title: title,
+                body: body,
+                identifier: UUID().uuidString,
+                sound: !AppSettings.muteNotificationSound
+            )
+        }
+        add("Gửi: \(title) | \(body)")
+        if AppSettings.voiceEnabled, let spoken, !spoken.isEmpty {
+            SpeechAnnouncer.shared.speak(spoken)
+        }
         return true
     }
 
     // MARK: - Mô phỏng
 
-    private func startSimulation() {
+    private func startSimulation(route: NavRoute) {
         simTask?.cancel()
-        guard let route, route.coords.count > 1 else { return }
+        guard route.coords.count > 1 else { return }
         let points = route.coords
         simTask = Task { [weak self] in
             var index = 0
             var position = points[0]
+            var lastPosition = points[0]
             while !Task.isCancelled, index < points.count - 1 {
                 guard let self else { return }
-                var move = self.simSpeed
+                var move = max(1, self.simSpeed)
                 while move > 0, index < points.count - 1 {
                     let d = Geo.distance(position, points[index + 1])
                     if d <= move {
@@ -295,13 +917,36 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
                         move = 0
                     }
                 }
+                let course = Geo.bearing(lastPosition, position)
+                lastPosition = position
                 self.userCoord = position
                 self.accuracy = nil
-                self.process(position)
+                self.currentSpeed = self.simSpeed
+                self.process(position, speed: self.simSpeed, course: course)
                 if self.state != .navigating { return }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
+    }
+
+    private func startEtaTimer() {
+        etaTask?.cancel()
+        etaTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard self.state == .navigating else { return }
+                self.eta = Date().addingTimeInterval(self.remainingTime)
+            }
+        }
+    }
+
+    // MARK: - Lưu chuyến dở
+
+    private func savePendingTrip(destination item: MKMapItem) {
+        let place = selectedPlace ?? SavedPlace(mapItem: item, fallbackName: "Điểm đã chọn")
+        PlaceStore.shared.savePendingTrip(PendingTrip(place: place, transport: transport))
+        resumableTrip = nil
     }
 
     // MARK: - Nhật ký
@@ -321,14 +966,61 @@ final class NavigationEngine: NSObject, ObservableObject, CLLocationManagerDeleg
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let precise = manager.accuracyAuthorization == .fullAccuracy
+        let status = manager.authorizationStatus
         Task { @MainActor in
             self.preciseLocation = precise
-            if !precise { self.add("Vị trí đang ở chế độ gần đúng: bật \"Vị trí chính xác\" trong Cài đặt") }
+            if !precise {
+                self.add("Vị trí đang ở chế độ gần đúng: bật \"Vị trí chính xác\" trong Cài đặt")
+            }
+            switch status {
+            case .denied, .restricted:
+                let message = NavigationCore.locationPermissionMessage(for: status)
+                if self.state == .routing || self.state == .navigating || self.state == .preview {
+                    self.fail(message)
+                } else {
+                    self.errorMessage = message
+                    self.add(message)
+                }
+            case .authorizedAlways, .authorizedWhenInUse:
+                if self.state == .routing && self.pendingStart {
+                    self.manager.startUpdatingLocation()
+                }
+            default:
+                break
+            }
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        let message = error.localizedDescription
-        Task { @MainActor in self.add("Vị trí lỗi: \(message)") }
+        let message = NavigationCore.locationErrorMessage(error)
+        let denied: Bool
+        if let clError = error as? CLError, clError.code == .denied {
+            denied = true
+        } else {
+            denied = false
+        }
+        Task { @MainActor in
+            if denied {
+                let permissionMessage = NavigationCore.locationPermissionMessage(for: .denied)
+                if self.state == .routing || self.state == .navigating || self.state == .preview {
+                    self.fail(permissionMessage)
+                } else {
+                    self.errorMessage = permissionMessage
+                    self.add(permissionMessage)
+                }
+                return
+            }
+            if self.state == .routing {
+                self.fail(message)
+            } else if self.state == .navigating {
+                self.lastLocationErrorMessage = message
+                self.errorMessage = message
+                self.add("Vị trí lỗi: \(message)")
+            } else {
+                self.add("Vị trí lỗi: \(message)")
+                self.lastLocationErrorMessage = message
+                self.errorMessage = message
+            }
+        }
     }
 }
