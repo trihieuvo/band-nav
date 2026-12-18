@@ -1,15 +1,13 @@
 # Hmap
 
-Bản thử nghiệm đường truyền thông báo sang Huawei Band 9 (iOS trước).
+App iOS dẫn đường xe máy, báo rẽ sang Huawei Band 9 bằng thông báo cục bộ (ANCS qua Huawei Health).
 
-App gửi thông báo cục bộ, iOS chuyển sang band qua ANCS và Huawei Health. Bốn phép thử:
-
-1. Ký tự mũi tên nào band vẽ được (chữ, emoji, hay ô vuông).
-2. Cùng `identifier` có thay chữ cũ trên band không, hay phải xoá rồi gửi mới.
-3. Band nhận được khi iPhone khoá (chọn "Gửi sau" 10–60 giây rồi khoá máy).
-4. Chạy nền 15–20 phút khi di chuyển (giữ app bằng cập nhật vị trí).
+- Chọn đích (gợi ý khi gõ, nhấn giữ bản đồ, Nhà/Cơ quan/gần đây) → xem trước tuyến → đang đi.
+- Cài đặt: tránh cao tốc/thu phí, mốc báo theo tốc độ, giọng nói, chế độ tối, chẩn đoán quyền.
+- Cài đặt › Nâng cao: mô phỏng, nhật ký, phòng thử Band 9.
 
 Cần bật thông báo của Hmap trong Huawei Health (Thông báo › cho phép Hmap), và Background App Refresh cho Huawei Health.
+MapKit không có chế độ xe máy: hãy xem tuyến trước khi đi. Đặc tả: [docs/PLAN_V2.md](docs/PLAN_V2.md).
 
 ## Kết quả thử
 

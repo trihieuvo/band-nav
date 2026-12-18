@@ -88,9 +88,8 @@ final class BackgroundKeeper: NSObject {
             player?.pause()
         case .ended:
             interrupted = false
-            let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-            if wantsRunning, options.contains(.shouldResume) {
+            // Luôn phát lại (dù không có .shouldResume): âm im lặng trộn với app khác.
+            if wantsRunning {
                 player?.stop()
                 player = nil
                 startPlaybackIfNeeded()
